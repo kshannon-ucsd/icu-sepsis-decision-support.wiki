@@ -1,10 +1,10 @@
 # Product Requirements Document (PRD)
 ## ICU Sepsis Risk Monitoring & Decision Support System
 
-> Version: 1.1 (Snapshot-First Update)  
+> Version: 2.0 (Three-View Architecture Update)  
 > Owner: DSC 180 Team  
 > Status: Active PRD  
-> Last Updated: 2026-01-21
+> Last Updated: 2026-01-27
 
 ---
 
@@ -78,18 +78,17 @@ These constraints reduce ambiguity, improve label consistency, and align the pro
 - Shift-to-shift handoff and continuity of care
 
 **Workflow Patterns:**
-- **Shift Start:** Review unit board, identify attention priorities, read handoff notes
+- **Shift Start:** Review Management View, identify attention priorities
 - **Patient Intake:** Collect historical data, family context, establish initial baseline
-- **Ongoing Monitoring:** Track vitals, record observations, document changes
+- **Ongoing Monitoring:** Use Patient View for bedside documentation
 - **Patient Discharge:** Final assessment, outcome recording, data closure
-- **Clinical Documentation:** Quick notes, snapshot recording at key moments
+- **Clinical Documentation:** Real-time notes and observations
 
-**Information Needs (1st Level View):**
+**Information Needs (Management & Patient Views):**
 - Simplified, action-oriented displays
-- "Who needs attention now" prioritization
-- Quick-access data entry and note templates
-- Recent changes and trend arrows
-- AI-summarized previous shift notes
+- "Who needs attention now" prioritization (Management View)
+- Quick-access data entry and note templates (Patient View)
+- Recent changes and 1-hour activity timeline (Patient View)
 - Visual risk indicators (color-coded)
 
 **Key User Goals:**
@@ -109,20 +108,19 @@ These constraints reduce ambiguity, improve label consistency, and align the pro
 - Discharge authorization and outcome determination
 
 **Workflow Patterns:**
-- **Rounds Start:** Review attention clusters (high-risk to low-risk)
-- **Patient Assessment:** Deep dive into trends, labs, risk factors
+- **Rounds Start:** Review Management View (priority-ranked patients)
+- **Patient Assessment:** Use Prediction View for historical trend analysis
 - **Clinical Decisions:** Order interventions, adjust treatments, request consults
-- **Documentation:** Comprehensive notes, clinical snapshots, reasoning capture
-- **Discharge Planning:** Outcome labeling, final assessment, data for model feedback
+- **Documentation:** Comprehensive notes with data-linked reasoning
+- **Discharge Planning:** Outcome labeling via Prediction View
 
-**Information Needs (2nd Level View):**
-- Detailed, analysis-oriented displays
-- Comprehensive vital and lab trends (24-48 hours)
-- Full clinical timeline with event correlations
+**Information Needs (Management & Prediction Views):**
+- Priority-ranked patient overview (Management View)
+- Complete risk trajectory and historical predictions (Prediction View)
+- Comprehensive vital and lab trends over entire ICU stay
 - Baseline comparisons and deviation analysis
-- AI-generated nursing note summaries
-- Population grounding (comparable case outcomes)
-- Detailed risk explanations and confounder analysis
+- Temporal patterns and risk evolution
+- Clinical event correlation with risk changes
 
 **Key User Goals:**
 - Prioritize which patients to assess first during rounds
@@ -133,7 +131,7 @@ These constraints reduce ambiguity, improve label consistency, and align the pro
 
 ### Shared Design Principle
 
-The system is explicitly designed to **support clinical cognition**, not replace clinical judgment. It serves different needs for different roles while maintaining a unified understanding of patient state.
+The system is explicitly designed to **support clinical cognition**, not replace clinical judgment. The three-view architecture provides different perspectives on the same underlying patient data, supporting distinct clinical workflows while maintaining data consistency.
 
 ---
 
@@ -161,100 +159,217 @@ Model internals (e.g., coefficients, attention weights) are **not exposed**. Out
 
 ---
 
-## 6. Multi-Level Information Architecture
+## 6. Three-View Information Architecture
 
-The system presents information at two distinct levels, optimized for different user roles and workflow needs.
+The system presents information through three distinct views, each optimized for specific clinical tasks and information needs.
 
-### 6.1 First-Level View (Nurse-Focused)
+### 6.1 Management View (Landing Page)
 
-**Purpose:** Enable rapid assessment and action prioritization during active patient care.
+**Purpose:** Unit-level oversight and patient prioritization across all ICU patients.
+
+**Target Users:** Nurses, physicians, charge nurses, unit managers
 
 **Design Philosophy:**
-- Minimize cognitive load
-- Emphasize actionable information
-- Support quick documentation
-- Facilitate rapid cross-patient triage
+- Enable rapid triage across multiple patients
+- Surface highest-priority patients first
+- Minimize cognitive load with visual indicators
+- Support shift start and ongoing monitoring workflows
 
 **Key Features:**
-- **Simplified Patient Cards:** Essential vitals with simple trend indicators (↑↓→)
-- **Visual Risk Indicators:** Color-coded status (Red/Yellow/Green)
-- **Attention Flags:** "Needs attention now" prominent markers
-- **Recent Changes:** Highlighted deltas from previous assessment
-- **Quick-Access Actions:** One-click note entry, snapshot recording
-- **Time-Since Indicators:** Hours since last assessment, last vital, last lab
-- **AI-Summarized Notes:** 2-3 sentence summary of previous shift handoff
+- **Patient Grid/List:** All ICU patients displayed simultaneously
+- **Priority Ranking:** Sorted by urgency (risk score + acceleration)
+- **Color-Coded Status:** Red (critical), Yellow (elevated), Green (routine)
+- **Trend Indicators:** Arrows showing risk trajectory (↑↓→)
+- **At-a-Glance Metrics:** Current risk %, delta from 1 hour ago, time in ICU
+- **Data Completeness Badges:** Visual indicator of measurement currency
+- **Unit Summary:** Total patients, high-risk count, alert count
 
-**Information Density:** Low to medium
-- Current values with directional arrows
-- Single most concerning change highlighted
-- Active alerts only (no historical alert list)
-- Most recent nursing note summary
+**Information Display Per Patient Card:**
+```
+┌─────────────────────────────────────┐
+│ 🔴 Martinez, A  │  Bed 12  │  67M  │
+│ Risk: 68% ↑ +12% (1h)               │
+│ Priority: 86  │  ICU: 48h  │  ✓ 95%│
+└─────────────────────────────────────┘
+```
 
-**Interaction Model:**
-- Touch/click optimized for bedside tablets
-- Voice-to-text note entry
-- Swipe gestures for quick navigation
-- Minimal scrolling required
+**Interactions:**
+- Click patient card → Navigate to Patient View
+- Click prediction icon → Navigate to Prediction View
+- Sort/filter by risk level, trend, ICU duration
+- Auto-refresh every 5 minutes
 
-### 6.2 Second-Level View (Physician-Focused)
+**Use Cases:**
+- Shift start: Quick scan of all patients to identify priorities
+- Ongoing monitoring: Continuous unit-level awareness
+- Handoff preparation: Overview of unit status for incoming staff
+- Management oversight: Track unit-level metrics and capacity
 
-**Purpose:** Support detailed clinical analysis, pattern recognition, and diagnostic reasoning.
+---
+
+### 6.2 Patient View (Current State & Recent Activity)
+
+**Purpose:** Real-time patient monitoring focused on the most recent 1-hour window.
+
+**Target Users:** Bedside nurses, attending physicians
 
 **Design Philosophy:**
-- Provide comprehensive context
-- Support clinical reasoning
+- Focus on "what's happening right now"
+- Support bedside documentation
+- Enable quick assessment and intervention
+- Minimize information overload
+
+**Key Features:**
+- **Current Vital Signs Panel:** Latest measurements with timestamps
+  - Heart rate, blood pressure, respiratory rate, SpO2, temperature
+  - Baseline comparison (e.g., "HR: 110 bpm, +18% from baseline 93")
+- **1-Hour Activity Timeline:** Chronological event list
+  - Vital measurements
+  - Lab results
+  - Medication administrations
+  - Procedures
+  - Nursing notes
+- **Current Risk Assessment:** Latest risk score with brief explanation
+- **Patient Demographics Header:** Age, sex, admission diagnosis, time in ICU
+- **Active Medications:** Current infusions and recent administrations
+- **Quick Documentation Tools:** Forms for notes and observations
+
+**Information Organization:**
+```
+┌─────────────────────────────────────────────┐
+│ Martinez, A │ 67M │ Post-op │ ICU: 48h     │
+├─────────────────────────────────────────────┤
+│ Current Vitals          │ 1-Hour Timeline  │
+│ HR: 110 (+18% baseline) │ 10:25 HR=110     │
+│ MAP: 78 (-9% baseline)  │ 10:15 Lactate=2.8│
+│ Temp: 38.1°C            │ 09:45 Vanco 1g   │
+│                         │                   │
+│ Risk: 75% (high)        │ [Add Note]       │
+│ ↑ +8% past hour         │ [Quick Assess]   │
+└─────────────────────────────────────────────┘
+```
+
+**Interactions:**
+- ← Back to Management View
+- → View Prediction History (navigate to Prediction View)
+- Add nursing note (text or voice-to-text)
+- Record clinical observation
+- Auto-refresh every 2-5 minutes
+
+**Use Cases:**
+- Bedside assessment: Current patient state review
+- Real-time documentation: Record vitals and observations
+- Pre-intervention baseline: Capture state before treatment
+- Rapid evaluation: "What changed in the last hour?"
+
+---
+
+### 6.3 Prediction View (Historical Predictions & Trends)
+
+**Purpose:** Historical analysis of risk predictions and long-term trend visualization over entire ICU stay.
+
+**Target Users:** Physicians, clinical researchers, quality improvement teams
+
+**Design Philosophy:**
 - Enable pattern recognition across time
-- Facilitate evidence-based decisions
+- Support clinical reasoning about deterioration
+- Facilitate retrospective analysis
+- Provide complete prediction history
 
 **Key Features:**
-- **Comprehensive Vital Trends:** 24-48 hour multi-variable time series
-- **Complete Lab History:** All results with reference ranges and interpretations
-- **Detailed Risk Trajectories:** Risk score evolution with acceleration indicators
-- **Full Clinical Timeline:** All events (vitals, labs, meds, procedures) in context
-- **AI-Generated Summaries:** Synthesized nursing notes across shifts
-- **Comparable Cases:** Population outcomes for similar presentations
-- **Treatment Response Patterns:** Historical response to antibiotics/interventions
-- **Baseline Comparisons:** Patient-specific deviation analysis
-- **Confounder Deep-Dive:** Medications, conditions affecting interpretation
+- **Risk Trajectory Graph:** Time-series plot of all historical predictions
+  - X-axis: Hours since ICU admission (0 to discharge)
+  - Y-axis: Risk score (0-100%)
+  - Threshold lines (70% high-risk, 30% moderate)
+  - Trend line with acceleration indicators
+- **Prediction History Table:** Tabular view of all predictions
+  - Timestamp, risk_6h, risk_12h, delta_1h, model version
+  - Sortable and filterable
+- **Clinical Event Overlay:** Key events superimposed on graph
+  - Medication starts/stops (antibiotics, vasopressors)
+  - Lab result annotations
+  - Procedures (intubation, lines)
+  - Sepsis diagnosis marker (if occurred)
+- **Vital Trends (Multi-Day):** Long-term vital sign evolution
+  - HR, MAP, temperature over entire ICU stay
+  - Baseline reference lines
+- **Model Transparency Panel:**
+  - Model version used for each prediction
+  - Data completeness at each timepoint
+  - Calibration information
 
-**Information Density:** High
-- Multi-variable correlations and relationships
-- Statistical summaries (trends, volatility, thresholds)
-- Detailed temporal event clustering
-- Full medication and procedure timeline
-- Complete confounder analysis with clinical relevance scoring
+**Information Organization:**
+```
+┌──────────────────────────────────────────────────┐
+│ Martinez, A │ Prediction History │ ICU Stay 0-72h│
+├──────────────────────────────────────────────────┤
+│            Risk Trajectory                       │
+│  100% ┤                                          │
+│   70% ┼─────────────────⚠️━━━━━━━━━━━━━━━━━━━━ │
+│   30% ┼────────────────────────────────────────  │
+│    0% └──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──      │
+│          0  6  12 18 24 30 36 42 48 54 60 66    │
+│          ▼ Antibiotics    ▲ Sepsis diagnosed     │
+├──────────────────────────────────────────────────┤
+│ Time    | Risk 6h | Delta 1h | Data % | Model  │
+│ 48h     | 0.75    | +0.08    | 95%    | v2.1   │
+│ 47h     | 0.67    | +0.05    | 93%    | v2.1   │
+└──────────────────────────────────────────────────┘
+```
 
-**Interaction Model:**
-- Desktop optimized for rounds and documentation
-- Drill-down exploration (click to expand)
-- Time-range adjustment (zoom in/out)
-- Multi-patient comparison tools
-- Export to note template functions
+**Interactions:**
+- Click on graph → Show detailed prediction at that timepoint
+- Zoom in/out → Adjust time window (1h to full stay)
+- Toggle event overlays → Show/hide medication/procedure markers
+- Export → Download prediction history as CSV
+- Compare → Side-by-side with another patient (research use)
 
-### 6.3 View Transition & Consistency
+**Use Cases:**
+- Clinical review: "How did risk evolve over the ICU stay?"
+- Outcome analysis: "Did the model predict sepsis accurately?"
+- Discharge documentation: Review complete risk trajectory
+- Research: Export data for retrospective studies
+- Quality improvement: Identify deterioration patterns
 
-**Seamless Navigation:**
-- Clicking on any patient card in 1st level opens 2nd level detail
-- Breadcrumb navigation to return to unit board
-- Consistent patient identifiers across both levels
-- Synchronized data (same backend state)
+---
 
-**Role-Based Defaults:**
-- Nurses land on 1st level unit board by default
-- Physicians can toggle between views
-- User preference remembered across sessions
+### 6.4 View Navigation & Data Consistency
 
-**Data Consistency:**
-- Both views draw from same patient state
-- Updates propagate to both views in real-time
-- Snapshot recording available in both views
-- Risk scores identical across levels (presentation differs)
+**Navigation Flow:**
+```
+Management View (landing page)
+    │
+    ├→ Click patient card → Patient View
+    │   └→ Click "View History" → Prediction View
+    │
+    └→ Click prediction icon → Prediction View
+        └→ Click "Current State" → Patient View
+```
+
+**Breadcrumb Navigation:**
+- Management View: (home, no breadcrumb)
+- Patient View: Management > Patient [Name]
+- Prediction View: Management > Patient [Name] > Prediction History
+
+**Data Consistency Guarantees:**
+- All views query same backend database tables
+- Risk scores synchronized across views
+- Patient demographics consistent everywhere
+- Clear timestamps on all displayed data
+- Real-time updates for Management and Patient Views
+- Prediction View shows historical snapshots
+
+**View Accessibility:**
+- All clinical users have access to all three views
+- No role-based restrictions (nurses and physicians see same data)
+- Management View is default landing page
+- User can bookmark specific views for quick access
 
 ---
 
 ## 7. Workflow-Specific Features
 
-### 7.1 Patient Intake Workflow (Nurse)
+### 7.1 Patient Admission & Intake Workflow
 
 **Trigger:** New patient admitted to ICU (not septic at admission per scope)
 
@@ -296,157 +411,214 @@ The system presents information at two distinct levels, optimized for different 
 - Estimated completion time: 5-7 minutes
 
 **System Actions:**
-- Creates patient record in `patient_state_hourly` table
+- Creates patient record in `icu_stay_summary` table
 - Initializes baseline calculation window
-- Begins risk score tracking (first score at T+1 hour)
-- Notifies physician of new admission
+- Begins event ingestion to `icu_feature_events`
+- Ingestion Controller starts hourly feature computation
+- ML Controller generates first risk score at T+1 hour
+- Patient appears in Management View
 
-### 7.2 Shift Start Workflow (Nurse)
+### 7.2 Management View Workflows
 
-**Trigger:** Nurse logs into system at beginning of shift
+#### 7.2.1 Shift Start Workflow
 
-**Landing View:** Unit Board (1st Level)
+**Trigger:** Clinician logs into system at beginning of shift
+
+**Landing View:** Management View (default)
 
 **Display Configuration:**
-- All patients assigned to this nurse (typically 2-4 ICU patients)
+- All ICU patients displayed (nurses see assigned patients, physicians see all)
 - Sorted by Priority Score (highest to lowest)
-- Badge indicators: "New this shift" "Deteriorating" "Stable >12h"
+- Color-coded status indicators (🔴🟡🟢)
 
-**Key Information Per Patient:**
-- Name, bed number, admission date
-- Current risk level with trend: `68% ↑ +12% (1h)`
-- Priority score: 86 (for sorting transparency)
-- Color indicator (🔴🟡🟢)
+**Key Information Per Patient Card:**
+- Name, bed, age, sex
+- Current risk: `68% ↑ +12% (1h)`
+- Priority score: 86
+- Time in ICU, data completeness badge
 
-**Handoff Note Summary:**
-- AI-generated 2-3 sentence summary per patient
-- Key events from previous shift
-- Pending actions or concerns
-- Click to expand full handoff note
+**Actions:**
+- Scan for high-priority patients (red cards at top)
+- Click patient card → Navigate to Patient View for detailed assessment
+- Click prediction icon → Navigate to Prediction View for history
 
-**Actions Available:**
-- ✓ Mark patient as "Shift-start reviewed"
-- 📋 Add initial shift assessment
-- 🔔 Flag for physician review
-- 📸 Record shift-start snapshot
+**Typical Workflow:**
+1. Nurse/physician logs in (5-10 sec)
+2. Scans Management View for critical patients (1-2 min)
+3. Clicks highest-priority patient card
+4. Navigates to Patient View for bedside assessment
 
-**Workflow:** Nurse reviews each patient (5-10 min total), marks as reviewed, adds initial assessment, then begins bedside rounds.
+#### 7.2.2 Ongoing Monitoring Workflow
 
-### 7.3 Ongoing Monitoring Workflow (Nurse)
+**Continuous Features:**
+- Auto-refresh Management View every 5 minutes
+- Visual alerts for risk changes (cards flash/highlight)
+- Priority score updates automatically
 
-**Continuous Background Features:**
-- Auto-refresh patient cards every 5 minutes
-- Push notifications for:
-  - Risk score jumps (>15% increase in 1 hour)
-  - Vital threshold crossings (MAP <65, HR >120, etc.)
-  - Critical lab results
-  - Physician orders entered
+**Use Cases:**
+- Keep Management View open on unit workstation
+- Glance at screen to check unit status
+- Identify newly deteriorating patients
+- Support cross-patient triage decisions
 
-**Recording Patient Subjective Experience:**
+**Notifications:**
+- Risk score jumps >15% in 1 hour
+- New critical-risk patient (red threshold crossed)
+- Data completeness drops below 70%
 
-**UI Component:** Quick Assessment Panel
-- **Pain Scale:** 0-10 slider with face icons
-- **Mental Status:** Alert / Confused / Lethargic / Unresponsive (dropdown)
-- **Comfort Level:** Comfortable / Mild distress / Moderate distress / Severe distress
-- **Patient-Reported Symptoms:** Checkboxes (SOB, nausea, dizziness, chest pain, etc.) + free text
-- **Family Concerns:** Free text field for family observations
-- Timestamp auto-applied, saves to `patient_subjective_data` table
+#### 7.2.3 Handoff Workflow
 
-**Quick Note Templates:**
-- "Patient resting comfortably, no acute concerns"
-- "Patient reporting increased SOB, MD notified"
-- "Family at bedside, patient calm and oriented"
-- "Restless, attempted to pull lines, reoriented"
-- Custom note (free text with voice-to-text)
+**Use Case:** Shift change handoff between clinicians
 
-**Frequency:** Every 1-2 hours or as needed for changes
+**Workflow:**
+1. Outgoing clinician opens Management View
+2. Reviews each patient card with incoming clinician
+3. Filters to show only high/moderate risk patients
+4. Clicks through to Patient View for detailed handoff on critical patients
+5. Incoming clinician marks each patient as "Reviewed"
 
-### 7.4 Clinical Snapshot System (Nurse & Physician)
+**Benefits:**
+- Structured, priority-based handoff
+- Visual risk indicators support communication
+- Complete unit overview at a glance
 
-**Concept:** "Git commit" for clinical state — immutable point-in-time record
+---
 
-**Purpose:**
-- Document baseline before interventions
-- Capture deterioration episodes
-- Support shift handoffs with concrete reference points
-- Provide high-quality training data for model improvement
+### 7.3 Patient View Workflows
 
-**What Gets Captured in Snapshot:**
-```
-Snapshot ID: [UUID]
-Timestamp: [ISO8601]
-Captured by: [User ID + Role]
+#### 7.3.1 Bedside Assessment Workflow
 
-Clinical State:
-  - All current vitals (HR, BP, RR, SpO2, Temp)
-  - Latest lab values (within 24h)
-  - Active medications and infusions
-  - Ventilator settings (if applicable)
-  - Current risk score + explanation
-  - Alert status
-  - Priority score (R(t) + k×Δ+)
-  - Trend: Δ1h, arrow direction
+**Trigger:** Clinician navigates from Management View to patient bedside
 
-User Context:
-  - Free-text note: "Why I'm recording this"
-  - Clinical impression (optional)
+**Workflow:**
+1. Open Patient View (from Management View)
+2. Review current vitals panel
+   - Compare to baselines
+   - Note deviations
+3. Scroll through 1-hour activity timeline
+   - Recent vitals, labs, medications
+   - Note any concerning changes
+4. Review current risk assessment and explanation
+5. Add nursing note or clinical observation
+6. Return to Management View
 
-System Metadata:
-  - Data completeness score
-  - Time since last vital measurement
-  - Model version used for risk score
+**Time Required:** 2-5 minutes per patient
 
-Full-State Capture (Level 1 + Level 2):
-  - Level 1 bundle (for rapid review):
-    • All card display fields (name, bed, age, risk, Δ%, arrow, color)
-    • Current vitals panel
-    • Priority score at time of capture
-  
-  - Level 2 bundle (for detailed analysis):
-    • Risk trajectory summary (24h history)
-    • Baseline comparisons for all vitals
-    • Signal contribution rankings (top 5 signals)
-    • Confounders/context panel state
-    • Population grounding data
-    • System transparency metrics
-    • All interpretability engine outputs
-```
+#### 7.3.2 Real-Time Documentation Workflow
 
-**Triggering Mechanisms:**
+**Use Case:** Bedside nurse documenting observations
 
-**1. Manual (User-Initiated):**
-- Prominent "📸 Record Snapshot" button on patient view
-- Use cases:
-  - Before starting antibiotics ("Pre-sepsis workup baseline")
-  - During concerning changes ("Rapid deterioration at 14:30")
-  - Before procedures ("Pre-intubation state")
-  - After significant interventions ("1 hour post-fluid bolus")
+**Workflow:**
+1. Open Patient View on bedside tablet
+2. Review 1-hour timeline for context
+3. Add observation using quick forms:
+   - Pain scale
+   - Mental status
+   - Comfort level
+   - Patient-reported symptoms
+4. Use voice-to-text for free-form notes
+5. System saves to icu_feature_events automatically
+6. Return to Management View
 
-**2. Automatic (System-Initiated):**
-- Risk score increases >25% in 1 hour
-- New high-risk alert triggered
-- Shift change times (0700, 1500, 2300)
-- Patient discharge initiated
-- User notified: "Auto-snapshot recorded due to risk increase"
+**Quick Documentation Templates:**
+- "Patient resting comfortably"
+- "Increased respiratory distress, MD notified"
+- "Family at bedside, patient oriented"
+- Custom note (voice or text)
 
-**3. Event-Based:**
-- New sepsis diagnosis documented
-- ICU discharge triggered
-- Escalation of care (e.g., intubation, pressors started)
+#### 7.3.3 Pre-Intervention Baseline Workflow
 
-**Snapshot History View:**
-- Timeline visualization of all snapshots
-- Click any snapshot to see full state at that time
-- Side-by-side comparison tool (compare snapshot A vs. snapshot B)
-- Highlight differences in vitals, labs, risk score
-- Show time elapsed between snapshots
+**Use Case:** Document patient state before starting treatment
 
-**Storage:** Immutable records in `clinical_snapshots` table
-- Never deleted or modified
-- Audit trail for clinical decisions
-- Training data for model refinement
+**Workflow:**
+1. Physician decides to start antibiotics
+2. Opens Patient View
+3. Reviews current vitals and 1-hour timeline
+4. Notes current risk score
+5. Records clinical note: "Pre-antibiotic baseline, suspicion for sepsis"
+6. Initiates treatment orders
+7. Can later compare to post-treatment state in Prediction View
 
-### 7.5 Patient Discharge Workflow (Nurse & Physician)
+**Benefits:**
+- Clear baseline before intervention
+- Supports treatment response evaluation
+- Documented reasoning linked to data
+
+---
+
+### 7.4 Prediction View Workflows
+
+#### 7.4.1 Clinical Review Workflow
+
+**Trigger:** Physician wants to understand patient trajectory over ICU stay
+
+**Workflow:**
+1. Navigate to Prediction View from Patient View
+2. Review risk trajectory graph
+   - Identify periods of elevated risk
+   - Note trend acceleration/deceleration
+3. Correlate risk spikes with clinical event overlay
+   - Medications (antibiotics, vasopressors)
+   - Lab results
+   - Procedures
+4. Examine prediction history table
+   - Data completeness at each timepoint
+   - Model versions used
+5. Document clinical impression
+6. Return to Management View
+
+**Use Cases:**
+- Morning rounds: Review overnight trajectory
+- Pre-discharge: Complete stay review
+- Consultation: Provide history to specialist
+
+#### 7.4.2 Discharge Documentation Workflow
+
+**Trigger:** Patient ready for ICU discharge
+
+**Workflow:**
+1. Open Prediction View
+2. Review complete risk trajectory
+3. Identify if/when sepsis occurred
+4. Complete discharge form (accessed from Prediction View):
+   - Sepsis diagnosis (Y/N)
+   - If yes: Onset time
+   - Infection source
+   - Treatment response
+5. System generates model feedback metrics
+6. Archives patient data
+
+**System Actions:**
+- Marks patient as discharged in icu_stay_summary
+- Stops Ingestion and ML Controllers for this patient
+- Preserves all historical data for analysis
+- Generates performance metrics (TP/TN/FP/FN)
+
+#### 7.4.3 Retrospective Analysis Workflow
+
+**Use Case:** Quality improvement, research, case review
+
+**Workflow:**
+1. Access Prediction View for historical patient
+2. Analyze risk trajectory vs. actual outcome
+3. Identify model strengths/weaknesses:
+   - Did model predict sepsis accurately?
+   - How many hours of lead time?
+   - Were there false alarms?
+4. Export prediction data as CSV
+5. Use for:
+   - Case conferences
+   - Model retraining
+   - Quality metrics
+
+**Features:**
+- Export full prediction history
+- Side-by-side patient comparison
+- Model performance analysis
+
+---
+
+### 7.5 Patient Discharge & Outcome Labeling
 
 **Trigger:** Physician authorizes ICU discharge
 
@@ -499,234 +671,174 @@ Full-State Capture (Level 1 + Level 2):
 - Estimated completion time: 3-5 minutes
 
 **System Actions:**
-- Mark patient record as "discharged" in database
-- Stop continuous risk score updates
+- Mark patient record as "discharged" in icu_stay_summary
+- Stop Ingestion and ML Controllers for this patient
 - Archive monitoring data
-- Add record to `patient_outcomes` table
-- Queue for weekly model retraining pipeline
-- Generate performance metric:
+- Generate performance metrics:
   - True Positive / True Negative / False Positive / False Negative
   - Time-to-detection (hours before actual sepsis onset)
+- Queue for weekly model retraining pipeline
 
-**Critical for TDD:**
+**Critical for Model Improvement:**
 This workflow ensures:
 - Ground truth labels for model validation
-- Feedback loop for continuous model improvement
+- Feedback loop for continuous improvement
 - Performance tracking (precision, recall, lead time)
 - False positive/negative analysis
-
-### 7.6 Attention Clusters (Physician)
-
-**Purpose:** Organize patients by clinical urgency to optimize rounding efficiency
-
-**Cluster Definitions:**
-
-**🔴 Critical Attention Cluster**
-- Current risk score >70%
-- Risk increased >30% in last 6 hours
-- New high-risk alert in last 2 hours
-- Physician-flagged for immediate review
-
-**Display:** Red background, top of list
-
-**🟡 Elevated Attention Cluster**
-- Current risk score 30-70%
-- Stable but with concerning trends
-- Known risk factors (immunosuppression, post-op, etc.)
-- Data completeness issues flagged
-
-**Display:** Yellow background, middle of list
-
-**🟢 Routine Monitoring Cluster**
-- Current risk score <30%
-- Stable trends for >12 hours
-- No active alerts
-- Expected discharge planning
-
-**Display:** Green background, bottom of list
-
-**Within-Cluster Sorting:**
-- Primary: Risk score (high to low)
-- Secondary: Time since last physician assessment
-- Tertiary: ICU length of stay (longer stays higher)
-
-**Physician Unit Board Features:**
-- Toggle between "Cluster View" and "All Patients Ranked"
-- One-click to open 2nd level detail
-- "Round-in-order" mode: Navigate patient-by-patient down the list
-- Check-off: Mark patient as "Assessed" during rounds
-- Cross-patient comparison: Select 2-3 patients, view side-by-side trends
-
-**Workflow Example:**
-1. Physician logs in, sees 12 ICU patients
-2. 2 in Critical cluster → Rounds on these first
-3. 5 in Elevated cluster → Rounds after critical
-4. 5 in Routine cluster → Brief check-in or delegate to resident
-
-### 7.7 Physician Documentation & Clinical Reasoning
-
-**Enhanced Note-Taking Features:**
-
-**Structured Assessment Template:**
-- Problem list linked to objective data
-- "Concerning because..." → auto-links to risk factors and vital trends
-- "Differential diagnosis" → structured entry
-- "Plan" → intervention orders linked to reasoning
-
-**Clinical Reasoning Capture:**
-- "Why I AM concerned about sepsis:"
-  - Checkboxes for risk factors (links to data)
-  - Free text clinical gestalt
-  - Snapshot reference (e.g., "See snapshot from 08:45")
-
-- "Why I am NOT concerned about sepsis:"
-  - Document clinical judgment that overrides model
-  - Link to confounders ("Patient always tachycardic baseline")
-  - Alternative explanations ("Tachycardia due to pain, not sepsis")
-
-**Treatment Response Tracking:**
-- Link interventions to subsequent snapshots
-- "Pre-antibiotic baseline" → "4 hours post-antibiotic"
-- System auto-generates "Response summary":
-  - Risk score change
-  - Vital trend changes
-  - Lab improvement/worsening
-
-**Integration with Snapshot System:**
-- Reference specific snapshots in notes
-- "Clinical deterioration evident in snapshot [UUID]"
-- Clickable links to view referenced snapshot
 
 ---
 
 ## 8. User Stories (Multi-Role)
 
-### 8.1 Nurse User Story: Shift Start & Patient Intake
+### 8.1 Nurse User Story: Shift Start & Bedside Assessment
 
 **Scenario:** Sarah (RN) arrives for day shift at 0700. She's assigned 3 ICU patients.
 
 **Workflow:**
-1. **Login → Unit Board (1st Level)**
+1. **Login → Management View**
    - Sees 3 patient cards sorted by priority score (highest to lowest)
    - Patient Martinez: 🔴 68% ↑ +12% (1h) — Priority: 86
    - Patient Chen: 🟡 45% → +0% (1h) — Priority: 45
    - Patient Johnson: 🟢 12% ↓ -3% (1h) — Priority: 12
-   - Single action per card: 📸 Snapshot
 
-2. **AI Summary Review:**
-   - Martinez: "Increasing tachycardia, MAP trending down, WBC 14→18K. Night shift gave 1L bolus. MD aware."
-   - Chen: "Post-op day 2, stable vitals, low-grade fever persisting."
-   - Johnson: "Improving, possible discharge tomorrow."
+2. **Priority Assessment:**
+   - Identifies Martinez as highest priority (red card, top of list)
+   - Clicks Martinez card → Navigates to Patient View
 
-3. **Priority Assessment:**
-   - Starts bedside rounds with Martinez (highest priority score)
-   - Clicks 📸 Snapshot button
-   - Modal opens: "Why are you recording this snapshot?"
-   - Voice-to-text: "Shift start assessment 0715. Patient alert, reports feeling 'off', denies specific complaints. Family notes he's 'not himself.'"
-   - Clicks "Record Snapshot"
-   - System captures full Level 1 + Level 2 state at 07:15
+3. **Patient View (Martinez):**
+   - Reviews current vitals:
+     - HR: 110 bpm (+18% from baseline 93)
+     - MAP: 78 mmHg (-9% from baseline 85)
+     - Temp: 38.1°C
+   - Scrolls through 1-hour timeline:
+     - 06:45: Temp increased from 37.2 to 38.1
+     - 06:30: WBC resulted at 18K (was 14K yesterday)
+     - 06:00: 1L fluid bolus given
+   - Current risk: 68% (elevated, increasing)
+   - Adds note: "Shift start assessment. Patient alert, reports feeling 'off'. Family notes behavioral change."
 
-4. **New Admission at 0830:**
+4. **Returns to Management View:**
+   - Checks Chen and Johnson (both stable)
+   - Prioritizes Martinez for frequent monitoring
+
+5. **New Admission at 0830:**
    - Patient Williams transferred from ED post-operatively
-   - Sarah uses guided intake form:
-     - Basic demographics (2 min)
-     - Family provides context: "She has diabetes, recently on antibiotics for UTI"
-     - Records baseline: "Family states BP normally runs 100/60, doesn't tolerate tachycardia well"
+   - Sarah completes admission intake form:
+     - Demographics, comorbidities (diabetes)
+     - Baseline from family: "BP usually runs 100/60"
+   - Williams appears in Management View
    - System begins risk tracking at 0930 (T+1 hour)
 
-5. **Throughout Shift:**
-   - Quick assessments every 2 hours using templated forms
-   - Records patient subjective data: Pain levels, comfort, mental status
-   - System auto-refreshes, alerts Sarah when Martinez's risk jumps to 75%
-   - Records snapshot: "Pre-sepsis workup 1145, MD initiating blood cultures and antibiotics"
+6. **Throughout Shift:**
+   - Uses Patient View for bedside documentation
+   - Records vitals, observations, patient comfort
+   - Martinez's risk jumps to 75% → Sarah notified
+   - Navigates to Patient View, adds note: "MD initiating sepsis workup"
 
-### 8.2 Physician User Story: Morning Rounds with Attention Clusters
+### 8.2 Physician User Story: Morning Rounds with Risk Analysis
 
 **Scenario:** Dr. Patel begins ICU rounds at 0800, 12 patients on service.
 
 **Workflow:**
-1. **Login → Unit Board (Physician View with Attention Clusters)**
-   - 🔴 Critical: 2 patients
-   - 🟡 Elevated: 6 patients  
-   - 🟢 Routine: 4 patients
+1. **Login → Management View**
+   - Sees all 12 patients sorted by priority
+   - 2 high-risk (red cards at top)
+   - 6 moderate-risk (yellow)
+   - 4 low-risk (green at bottom)
 
-2. **Critical Patient: Martinez**
-   - Clicks card → Opens 2nd Level Detail View
-   - **Risk Trajectory:** Shows sharp rise starting at 0400
-   - **Deterioration Timeline:** 
-     - 0400: HR 95→110, MAP 85→78
-     - 0600: Temp 37.2→38.1, WBC 14→18
-     - 0715: Lactate resulted: 2.8 (was 1.2 yesterday)
-   - **Signal Explanations:**
-     - "Tachycardia: 110 bpm, 18% above patient baseline of 93"
-     - "MAP trending down: -9% over 6 hours"
-     - "Rising WBC with temperature spike"
-     - "Lactate elevation suggesting tissue hypoperfusion"
-   - **Confounders Panel:** None flagged (not on beta blockers, no chronic tachycardia)
-   - **AI Nursing Summary:** Synthesizes overnight notes highlighting subtle mental status changes
+2. **Critical Patient: Martinez (Priority: 86)**
+   - Clicks Martinez card → Opens Prediction View
+   - **Risk Trajectory Graph:** Shows sharp rise starting at 0400
+     - Risk: 45% at midnight → 68% at 0800
+     - Acceleration visible on graph
+     - Antibiotics marker overlaid at 0630 (started by night team)
+   - **Prediction Table:** Scrolls to recent predictions
+     - 0800: Risk 68%, delta +12%
+     - 0700: Risk 56%, delta +11%
+     - Data completeness: 95%
+   - **Clinical Event Overlay:**
+     - 0600: Temp spike to 38.1°C
+     - 0600: WBC 18K (up from 14K)
+     - 0715: Lactate 2.8 (was 1.2 yesterday)
 
-3. **Clinical Decision:**
-   - Records snapshot: "Pre-intervention baseline 0815"
-   - Documents reasoning: "Concerning for early sepsis. Lactate trending up, clinical picture consistent. Initiating sepsis workup."
-   - Orders: Blood cultures, antibiotics, fluid bolus, repeat lactate in 2 hours
-   - System tracks Martinez in Critical cluster
+3. **Switches to Patient View (Martinez):**
+   - Reviews current vitals with baseline comparison:
+     - HR: 110 (+18% from baseline 93)
+     - MAP: 78 (-9% from baseline 85)
+   - Reads 1-hour timeline for recent context
+   - Current risk explanation: "Elevated risk due to rising HR, declining MAP, elevated lactate"
 
-4. **Elevated Patient: Chen**
-   - Post-op day 2, persistent low-grade fever
-   - 2nd Level View shows stable vital trends, no clustering of concerning changes
-   - **Population Grounding:** "Similar post-op patients: 8% developed sepsis, typically after day 3"
+4. **Clinical Decision:**
+   - Documents reasoning in Patient View: "Concerning for early sepsis. Lactate trending up, clinical picture consistent. Continuing sepsis workup."
+   - Orders: Repeat lactate in 2 hours, continue antibiotics, fluid resuscitation
+   - Returns to Management View
+
+5. **Moderate-Risk Patient: Chen (Priority: 45)**
+   - Clicks Chen → Opens Prediction View
+   - Risk trajectory shows stable 40-45% for past 24 hours
+   - Post-op day 2, low-grade fever
+   - No acceleration in risk
    - **Clinical Judgment:** "Fever likely surgical, not septic. Continue monitoring."
-   - Documents: "Why I'm NOT concerned: Stable hemodynamics, expected post-op course, no organ dysfunction."
+   - Returns to Management View
 
-5. **Follow-Up (1400):**
-   - Returns to Martinez
-   - **Snapshot Comparison Tool:** Compares 0815 baseline vs. 1400 state
-   - Lactate: 2.8 → 2.1 (improving)
-   - MAP: 78 → 82 (improved post-fluids)
-   - Risk: 75% → 62% (trending down)
-   - Documents: "Good response to early intervention. Continue antibiotics, monitor closely."
+6. **Follow-Up (1400):**
+   - Returns to Martinez in Management View (now priority: 72, decreased)
+   - Clicks → Prediction View
+   - Risk trajectory shows downward trend:
+     - 1400: Risk 62% (down from 75% at 1100)
+   - Clinical events show response to treatment
+   - Documents: "Good response to early intervention. Continue current management."
 
 ### 8.3 Discharge & Outcome Recording Story
 
-**Scenario:** Patient Johnson improving, ready for ICU discharge.
+**Scenario:** Patient Johnson improving, ready for ICU discharge (Day 3).
 
 **Workflow:**
-1. **Physician Triggers Discharge (Day 3 ICU):**
-   - Opens Johnson's record
-   - Clicks "Initiate Discharge"
+1. **Physician Opens Prediction View (Johnson):**
+   - Reviews complete risk trajectory over 72-hour stay
+   - Risk remained 10-15% throughout (consistently low)
+   - No periods of elevated risk
+   - Clinical events show improvement trend
 
-2. **Outcome Labeling (Mandatory Form):**
+2. **Initiates Discharge:**
+   - Clicks "Initiate Discharge" button in Prediction View
+   - Discharge form appears
+
+3. **Outcome Labeling (Mandatory):**
    - Sepsis diagnosis: ✓ Not septic during ICU stay
    - Infection source: N/A
    - ICU LOS: 3 days
    - Discharge disposition: Transfer to medical ward
    - Clinical summary: "Resolved respiratory distress, antibiotics completed for pneumonia."
 
-3. **System Actions:**
-   - Stops risk monitoring
-   - Archives data
-   - Adds to model feedback:
-     - "True Negative: Never flagged high-risk, did not develop sepsis"
-     - Validates model's low-risk assessment was correct
+4. **System Actions:**
+   - Marks Johnson as discharged in icu_stay_summary
+   - Stops controllers for this patient
+   - Generates model feedback:
+     - **True Negative:** Never flagged high-risk, did not develop sepsis
+     - Validates model's low-risk assessment
 
-4. **Contrast: Martinez Outcome (Day 5):**
-   - Discharge diagnosis: ✓ Confirmed sepsis (Sepsis-3 criteria)
-   - Onset time: Day 2, 10:00 AM (documented in chart)
-   - Source: Pneumonia
-   - Treatment: Antibiotics, fluids, no vasopressors needed
-   - Outcome: Improved, transferred to ward
-
-5. **Model Feedback Analysis:**
-   - "True Positive: Flagged high-risk 6 hours before clinical diagnosis"
-   - System alerted at 0400, sepsis diagnosed at 1000
-   - Lead time: 6 hours (within prediction horizon)
-   - Validates model effectiveness
+5. **Contrast: Martinez Outcome (Day 5):**
+   - Physician opens Prediction View for Martinez
+   - Risk trajectory shows spike on Day 2 (0400-1200)
+   - System flagged high-risk at 0400
+   - Clinical sepsis diagnosis at 1000
+   - **Discharge Form:**
+     - Sepsis diagnosis: ✓ Confirmed sepsis (Sepsis-3 criteria)
+     - Onset time: Day 2, 10:00 AM
+     - Source: Pneumonia
+     - Treatment: Antibiotics, fluids (good response)
+     - Outcome: Improved, transferred to ward
+   - **Model Feedback:**
+     - **True Positive:** Flagged high-risk 6 hours before diagnosis
+     - Lead time: 6 hours (within 6-hour prediction horizon)
+     - Validates model effectiveness
 
 ---
 
-## 9. Product Description (Enhanced Architecture)
+## 9. Product Description
 
-The product is a **continuous surveillance and triage support system** for ICU clinicians, supporting distinct workflows for nurses and physicians through multi-level information presentation.
+The product is a **continuous surveillance and triage support system** for ICU clinicians, providing three distinct views optimized for specific clinical workflows.
 
 ### 9.1 Patient Data Lifecycle
 
@@ -734,62 +846,72 @@ The product is a **continuous surveillance and triage support system** for ICU c
 - Patient enters ICU (not septic at admission per scope)
 - Nurse collects historical data via guided intake form
 - Family provides contextual information and baseline behaviors
-- System initializes patient record and baseline calculation
+- System creates record in `icu_stay_summary` table
+- Raw events begin flowing to `icu_feature_events`
 - First risk score generated at T+1 hour
 
 **Phase 2: Active ICU Monitoring (T=0 to discharge)**
-- **Continuous Ingestion:**
-  - Vitals: Every 5-15 minutes from bedside monitors
-  - Labs: Periodic (q6h-q24h depending on test)
-  - Medications: Event-based (administration times)
-  - Nursing notes: Ad-hoc (hourly to q4h)
-  - Patient subjective data: As needed
-  - Physician assessments: Daily rounds + as needed
+- **Event Collection:**
+  - Vitals: Every 5-15 minutes from bedside monitors → `icu_feature_events`
+  - Labs: Periodic (q6h-q24h depending on test) → `icu_feature_events`
+  - Medications: Event-based (administration times) → `icu_feature_events`
+  - Nursing notes: Ad-hoc documentation via Patient View
 
-- **Risk Score Updates:** Hourly (configurable)
-- **Alert Generation:** When risk crosses thresholds
-- **Snapshot Recording:** 
-  - User-triggered (before interventions, during changes)
-  - Auto-triggered (risk jumps, shift changes)
-  - Event-triggered (procedures, deterioration)
+- **Ingestion Controller:** (Runs hourly)
+  - Aggregates events into hourly windows
+  - Computes temporal features (trends, slopes, aggregates)
+  - Calculates baseline deviations
+  - Writes to `icu_hourly_feature_matrix`
 
-- **Baseline Tracking:**
-  - Patient-specific baselines updated using rolling windows
-  - Accounts for expected ICU trajectory (e.g., post-op improvement)
+- **ML Controller:** (Runs hourly)
+  - Reads from `icu_hourly_feature_matrix`
+  - Runs sepsis risk prediction model
+  - Writes predictions to `icu_hourly_predictions`
+  - Computes risk deltas for trend analysis
+
+- **Rendering Controller:** (Always-on API)
+  - Serves Management View (unit-level priorities)
+  - Serves Patient View (1-hour activity timeline)
+  - Serves Prediction View (historical risk trajectory)
 
 **Phase 3: ICU Discharge (T=end)**
-- Physician completes outcome labeling form (mandatory)
-- Final assessment and risk score recorded
-- Ground truth sepsis label applied:
-  - Septic (Y/N)
-  - If yes: Time of onset
-  - Infection source
-  - Treatment response
+- Physician completes outcome labeling via Prediction View
+- Ground truth sepsis label recorded in `icu_stay_summary`
+- Ingestion and ML Controllers stop for this patient
 - Data archived for model retraining
-- Snapshot history preserved as immutable record
 - Model feedback metrics calculated (TP/TN/FP/FN, lead time)
 
 ### 9.2 System Processing Flow
 
-At regular intervals (e.g., hourly), the system:
-1. Ingests real-time vitals, labs, medications, and contextual notes
-2. Aligns data to a fixed temporal grid
-3. Constructs trend- and baseline-aware features
-4. Estimates sepsis risk for the next 6 hours
-5. Generates interpretable clinical explanations
-6. Updates unit-level ranking and attention clusters
-7. Surfaces confounders and contextual factors
-8. Delivers role-appropriate views (1st level for nurses, 2nd level for physicians)
+**Hourly Pipeline:**
+1. **Ingestion Controller:**
+   - Queries `icu_feature_events` for new events
+   - Aggregates by hourly windows
+   - Computes features with lookback (1h, 3h, 6h windows)
+   - Calculates baseline deviations using `icu_stay_summary.baseline_*`
+   - Writes row to `icu_hourly_feature_matrix`
+
+2. **ML Controller:**
+   - Reads new rows from `icu_hourly_feature_matrix`
+   - Loads trained model
+   - Predicts 6-hour sepsis risk
+   - Computes risk_delta_1h
+   - Writes to `icu_hourly_predictions`
+
+3. **Rendering Controller:**
+   - Management View: Queries latest predictions, computes priority scores, ranks patients
+   - Patient View: Queries recent events (last hour) and current vitals
+   - Prediction View: Queries full prediction history for patient
 
 The system continuously emphasizes:
-- **WHO** to worry about (ranked board, attention clusters)
-- **WHY** they are concerning (signal explanations, baselines)
-- **HOW** risk is changing over time (trajectories, snapshots)
-- **WHAT** to consider (confounders, population grounding)
+- **WHO** to worry about (Management View: priority-ranked patients)
+- **WHAT** is happening now (Patient View: 1-hour timeline)
+- **HOW** risk evolved (Prediction View: complete trajectory)
+- **WHY** risk is elevated (Rendering Controller generates explanations)
 
 ---
 
-## 10. User Interface (UI) - Multi-Level Design
+## 10. User Interface (UI) - Three-View Design
 
 ### Design Principles
 - Interpretability over raw complexity  
@@ -797,278 +919,215 @@ The system continuously emphasizes:
 - Prioritization over alerts  
 - Minimal cognitive load  
 - Transparency over black-box outputs
-- Role-appropriate information density
+- View-appropriate information density
 
 ---
 
-### Core Views
+### 10.1 Management View UI Specification
 
-### 10.1 Unit-Level Board (1st Level - Nurse View)
-
-**Purpose:** Rapid triage and attention prioritization
+**Purpose:** Unit-level patient oversight and priority-based triage
 
 **Layout:**
 - Grid or list of patient cards
-- Sorted by Priority Score (global ranking, see Section 10.1.1)
-- 3-6 patients visible without scrolling (typical nurse assignment)
+- Sorted by Priority Score (Risk + Trend Composite)
+- All ICU patients displayed (or filtered to user assignment)
 
-**Per-Patient Card Contents:**
-- Patient name, bed number, age
-- Large color-coded risk indicator (🔴🟡🟢 + percentage)
-- Trend arrow with delta percentage: `🔴 68% ↑ +12% (1h)`
-- Single action button: 📸 Snapshot
+**Per-Patient Card:**
+```
+┌────────────────────────────────────┐
+│ 🔴 Martinez, A │ Bed 12 │ 67M    │
+│ Risk: 68% ↑ +12% (1h)              │
+│ Priority: 86 │ ICU: 48h │ ✓ 95%  │
+└────────────────────────────────────┘
+```
+
+**Card Fields:**
+- Name, bed number, age, sex
+- Color-coded border (🔴🟡🟢)
+- Risk score percentage
+- Trend arrow (↑↓→) with delta from 1 hour ago
+- Priority score (for sorting transparency)
+- Hours in ICU
+- Data completeness badge (percentage)
 
 **Interactions:**
-- Click card → Opens simplified patient detail (still 1st level)
-- Swipe right → Mark as "Reviewed"
-- Swipe left → Flag for physician
-- Pull to refresh
+- Click card → Navigate to Patient View
+- Click risk score → Navigate to Prediction View
+- Auto-refresh every 5 minutes
+- Filter/sort controls
 
-**Color Coding:**
-- Red border: Critical attention (risk >70% or rapid rise)
-- Yellow border: Elevated attention (risk 30-70%)
-- Green border: Routine monitoring (risk <30%)
+**Priority Ranking Algorithm:**
+```
+Priority Score = risk_6h + (1.5 × max(0, risk_delta_1h))
+```
 
-### 10.1.1 Ranking Algorithm: Risk + Trend Composite
-
-**Objective:** Surface patients who are both high-risk AND rapidly worsening ahead of stable high-risk patients.
-
-**Algorithm:**
-
-Let:
-- R(t) = current risk score (%)
-- R(t-1h) = risk score 1 hour ago
-- Δ1h = R(t) - R(t-1h)
-- Δ+ = max(0, Δ1h) (only worsening counts)
-
-Priority Score = R(t) + k × Δ+
-
-where k = 1.5 (tunable parameter)
-
-**Sorting:** All patients sorted by Priority Score in descending order (global ranking, not bucketed by color).
-
-**Example:**
-- Patient A: R(t) = 72%, Δ1h = +2% → Priority = 72 + 1.5×2 = 75
-- Patient B: R(t) = 55%, Δ1h = +18% → Priority = 55 + 1.5×18 = 82
-- Result: Patient B ranks higher despite lower absolute risk
-
-**Trend Arrow Display:**
-
-Display rules (tunable threshold X = 5 percentage points):
-- ↑ if Δ1h ≥ +5
-- ↓ if Δ1h ≤ -5
-- → otherwise
-
-Show Δ1h explicitly: `+12% (1h)` or `-6% (1h)`
-
-**Color Thresholds (preserved for visual urgency):**
-- Red: risk ≥70% or Δ1h ≥ +25%
+**Color Thresholds:**
+- Red: risk ≥ 70% or delta ≥ +25%
 - Yellow: risk 30-70%
-- Green: risk <30%
+- Green: risk < 30%
 
-Note: Color indicates urgency level but does NOT determine sort order.
+**Unit Summary Panel:**
+- Total patients in ICU
+- High-risk count (red)
+- Moderate-risk count (yellow)
+- Low-risk count (green)
 
 ---
 
-### 10.2 Unit-Level Board (Physician View with Attention Clusters)
+### 10.2 Patient View UI Specification
 
-**Purpose:** Organize patients by urgency for efficient rounding
+**Purpose:** Real-time patient monitoring focused on most recent 1 hour
 
 **Layout:**
-- Three distinct clusters: Critical / Elevated / Routine
-- Within each cluster, patients sorted by risk score (high to low)
-- Expandable/collapsible cluster sections
-- Shows all ICU patients on service (typically 8-15)
+```
+┌──────────────────────────────────────────────┐
+│ ← Management │ Martinez, A │ 67M │ ICU: 48h │
+├──────────────────────────────────────────────┤
+│ Current Vitals    │ 1-Hour Activity Timeline│
+│ HR: 110 (+18%)    │ 10:25 - HR 110 bpm      │
+│ MAP: 78 (-9%)     │ 10:15 - Lactate 2.8     │
+│ Temp: 38.1°C      │ 10:00 - Temp 38.1°C     │
+│ RR: 22, SpO2: 96% │ 09:45 - Vancomycin 1g   │
+│                   │ 09:30 - BP 120/65       │
+│ Risk: 75% (high)  │ 09:15 - HR 108 bpm      │
+│ ↑ +8% past hour   │                         │
+│                   │ [Add Note] [Quick Assess│
+│ → View History    │                         │
+└──────────────────────────────────────────────┘
+```
 
-**Per-Patient Card Contents (More Detail than Nurse View):**
-- All 1st level info PLUS:
-- Risk score with 6-hour trend sparkline
-- Key vital deviations from baseline (e.g., "HR +18% from baseline")
-- Most concerning signal highlighted
-- Time since last physician assessment
-- Active alerts count
-- Data completeness indicator
+**Components:**
 
-**Cluster Headers:**
-- 🔴 **Critical Attention** (2 patients)
-- 🟡 **Elevated Attention** (5 patients)
-- 🟢 **Routine Monitoring** (8 patients)
+**a. Patient Header**
+- Navigation: ← Back to Management View
+- Patient: Name, age, sex, hours in ICU
+
+**b. Current Vitals Panel (Left)**
+- Latest measurements with timestamps
+- Baseline comparison (e.g., HR: 110 (+18% from baseline 93))
+- Color-coded deviations
+- Current risk score with trend
+
+**c. 1-Hour Activity Timeline (Right)**
+- Chronological list of all events in past hour
+- Event types: Vitals, labs, medications, procedures, notes
+- Time, description, value, units
+- Auto-refresh every 2 minutes
+
+**d. Quick Documentation Area (Bottom)**
+- Add nursing note (text or voice-to-text)
+- Quick assessment forms:
+  - Pain scale
+  - Mental status
+  - Comfort level
+  - Patient symptoms
+- Template buttons for common observations
 
 **Interactions:**
-- Click card → Opens 2nd level detail view
-- "Round in order" button → Navigate sequentially
-- Check-off → Mark patient as "Assessed"
-- Compare mode → Select 2-3 patients, view side-by-side
-
-### 10.3 Patient Detail View (1st Level - Nurse)
-
-**Simplified single-patient view for bedside documentation**
-
-**Components:**
-
-**a. Current Status Panel**
-- Current vitals (HR, BP, RR, SpO2, Temp) with trend arrows
-- Last measurement time
-- Risk score with simple explanation: "Concerning due to rising heart rate and dropping blood pressure"
-
-**b. Recent Changes (Last 6 Hours)**
-- Timeline of significant events
-- Medication administrations
-- Lab results (critical only)
-
-**c. Quick Documentation**
-- Pain scale slider
-- Mental status dropdown
-- Comfort level buttons
-- Free-text note with voice-to-text
-- Templated common observations
-
-**d. Action Buttons**
-- 📸 Record Snapshot
-- 🔔 Flag for MD review
-- 📋 Add detailed note
-- ↩️ Return to unit board
-
-### 10.4 Patient Detail View (2nd Level - Physician)
-
-**Comprehensive analysis view for clinical decision-making**
-
-**Components:**
-
-#### a. Risk Trajectory Panel
-- 24-hour risk score history (line graph)
-- De-emphasized future projections (dotted line)
-- Clear indication of acceleration vs stability
-- Threshold lines (e.g., 70% high-risk threshold)
-
-#### b. Deterioration Timeline / Clinical Event Log
-- Time-ordered clinically meaningful events
-- Vital threshold crossings and rapid changes
-- Lab results with abnormal values highlighted
-- Medication administrations
-- Procedures and interventions
-- Nursing notes (AI-summarized)
-- Emphasis on temporal clustering of concerning events
-
-#### c. Signal-Based Risk Explanation Panel
-- Ranked list of contributing factors:
-  - "Tachycardia: 115 bpm, 22% above baseline of 94"
-  - "MAP declining: 72 mmHg, -12% over 6 hours"
-  - "Lactate trending up: 2.8, was 1.2 yesterday"
-- Magnitude bars showing relative contribution
-- Comparisons to patient-specific baselines
-- Observable, actionable signals only
-
-#### d. Context & Confounders Panel
-- **Comorbidities:** Checkboxes with active conditions
-- **Medications Affecting Interpretation:**
-  - Beta blockers → "May mask tachycardia"
-  - Immunosuppression → "Increased infection risk"
-- **Recent Procedures:** Surgery, lines, procedures
-- **Chronic Baseline Abnormalities:** Known deviations
-
-#### e. Therapy & Antibiotic Context
-- Active antimicrobial therapy timeline
-- Antibiotic start times
-- Empiric vs. culture-directed
-- Days of therapy
-- Presented as context, not model inputs
-
-#### f. Population Grounding (Comparable Historical Cases)
-- "Among 127 similar ICU stays (post-op, age 65-75, elevated WBC):"
-  - 23% developed sepsis
-  - Median time to sepsis: 36 hours
-  - 8% progressed to septic shock
-- Used to support clinical intuition, not prediction
-
-#### g. Clinical Snapshots Timeline
-- Visual timeline of recorded snapshots
-- User-triggered and auto-captured snapshots
-- Click to view snapshot details
-- Compare snapshots side-by-side
-- Shows treatment response over time
-
-#### h. System Transparency Section
-- Model firing rate at unit level (e.g., "Currently alerting on 3/15 patients")
-- Intended prediction window: "6-hour risk estimate"
-- Precision at current operating point: "78% of high-risk alerts confirmed sepsis"
-- Data completeness indicators: "HR: continuous, Labs: 12h old"
-- Last model update timestamp
-
-#### i. Physician Documentation Area
-- Structured assessment template
-- Clinical reasoning capture ("Why I AM / am NOT concerned")
-- Link to specific signals and snapshots
-- Treatment plan with linked orders
+- → View History → Navigates to Prediction View
+- ← Back → Returns to Management View
+- Auto-refresh timeline every 2 minutes
+- Voice-to-text for documentation
 
 ---
 
-### 10.5 Clinical Snapshot System UI
+### 10.3 Prediction View UI Specification
 
-**Purpose:** Git-like version control for clinical states
+**Purpose:** Historical risk trajectory and complete prediction history
 
-**Snapshot Recording Interface:**
-
-**Button Placement:**
-- Prominent "📸 Record Snapshot" button
-- Available in both 1st and 2nd level patient views
-- Color-coded: Green (ready), Yellow (recording), Blue (saved)
-
-**Recording Modal:**
+**Layout:**
 ```
-┌─────────────────────────────────────────┐
-│  📸 Record Clinical Snapshot            │
-├─────────────────────────────────────────┤
-│  Why are you recording this snapshot?   │
-│  [                                   ]  │
-│  (Voice-to-text enabled)                │
-│                                         │
-│  [Cancel]              [Record Snapshot]│
-└─────────────────────────────────────────┘
-```
-
-**Rationale:** Tags removed to reduce documentation friction. The free-text note with voice-to-text provides flexible context capture without constraining clinical reasoning to predefined categories.
-
-**Snapshot Timeline View:**
-- Horizontal timeline at bottom of patient detail view
-- Icons represent snapshots: 📸 (user), 🤖 (auto), ⚠️ (event)
-- Click snapshot → Opens snapshot detail modal
-- Hover → Shows tooltip with timestamp and user note
-
-**Snapshot Detail Modal:**
-```
-┌─────────────────────────────────────────────────────────┐
-│  Snapshot: Pre-antibiotic baseline                      │
-│  2026-01-20 08:15:32  |  Recorded by: Dr. Patel        │
-├─────────────────────────────────────────────────────────┤
-│  Vitals:                                                │
-│    HR: 110 bpm (↑ 18% from baseline)                   │
-│    MAP: 78 mmHg (↓ 9% from baseline)                   │
-│    Temp: 38.1°C                                         │
-│    RR: 22, SpO2: 96%                                    │
-│                                                         │
-│  Labs (within 24h):                                     │
-│    WBC: 18 K/μL (↑ from 14)                            │
-│    Lactate: 2.8 mmol/L (↑ from 1.2)                    │
-│                                                         │
-│  Risk Score: 75% (6-hour sepsis risk)                  │
-│                                                         │
-│  Clinician Note:                                        │
-│  "Concerning for early sepsis. Lactate trending up,    │
-│   clinical picture consistent. Initiating workup."     │
-│                                                         │
-│  [Compare to Another Snapshot]  [Export]  [Close]      │
-└─────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────┐
+│ ← Management │ Martinez, A │ Prediction History │
+├──────────────────────────────────────────────────┤
+│            Risk Trajectory (0-72 hours)          │
+│  100% ┤                                          │
+│   70% ┼─────────────────⚠━━━━━━━━━━━━━━━━━━━━━ │
+│   30% ┼────────────────────────────────────────  │
+│    0% └─┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──       │
+│         0  6 12 18 24 30 36 42 48 54 60 66      │
+│         ▼ Antibiotics   ▲ Sepsis diagnosed       │
+├──────────────────────────────────────────────────┤
+│ Time  │ Risk 6h │ Delta 1h │ Data % │ Model   │
+│ 48h   │ 0.75    │ +0.08    │ 95%    │ v2.1    │
+│ 47h   │ 0.67    │ +0.05    │ 93%    │ v2.1    │
+│ 46h   │ 0.62    │ +0.03    │ 92%    │ v2.1    │
+│ ...   │         │          │        │         │
+│                                                  │
+│ [Zoom 1h][Zoom 6h][Zoom 24h][Full] [Export CSV]│
+└──────────────────────────────────────────────────┘
 ```
 
-**Snapshot Comparison Tool:**
-- Side-by-side view of two snapshots
-- Differences highlighted in color (red = worse, green = better)
-- Time elapsed between snapshots shown prominently
-- Automatic calculation of % changes
+**Components:**
 
-**Auto-Snapshot Notifications:**
-- Toast notification: "📸 Auto-snapshot recorded due to risk increase"
-- Non-intrusive, dismissible
-- Shows in notification center
-- Can review later
+**a. Patient Header**
+- Navigation: ← Back to Management View
+- Patient: Name, prediction history title
+- ICU stay duration
+
+**b. Risk Trajectory Graph (Top)**
+- X-axis: Hours since ICU admission
+- Y-axis: Risk score (0-1.0 or 0-100%)
+- Line graph: Risk over time
+- Threshold lines: 70% (high-risk), 30% (moderate)
+- Clinical event markers overlaid:
+  - ▼ Medication starts (antibiotics, vasopressors)
+  - ⚕ Procedures (intubation, lines)
+  - ⚠ Sepsis diagnosis (if occurred)
+  - 🧪 Significant lab results
+
+**c. Prediction History Table (Bottom)**
+- Columns:
+  - Time (hours since admission)
+  - Risk 6h (predicted 6-hour risk)
+  - Risk 12h (optional, if available)
+  - Delta 1h (change from previous hour)
+  - Data % (completeness)
+  - Model (version)
+- Sortable, filterable
+- Click row → Highlight corresponding point on graph
+
+**d. Controls**
+- Zoom buttons: Adjust time window (1h, 6h, 24h, Full stay)
+- Toggle event overlays: Show/hide specific event types
+- Export CSV: Download prediction history
+- Compare: Side-by-side with another patient (optional)
+
+**e. Discharge Form Access**
+- "Initiate Discharge" button (if authorized)
+- Opens outcome labeling form
+- Pre-populated with patient data
+- Required for discharge
+
+**Interactions:**
+- Click graph point → Show detailed prediction at that time
+- Hover event marker → Show event details
+- Zoom controls → Adjust visible time range
+- Export → Download data
+- ← Back → Return to Management View
+- "Current State" button → Navigate to Patient View
+
+---
+
+### 10.4 Navigation & Cross-View Consistency
+
+**Breadcrumb Navigation:**
+- Management View: (Home)
+- Patient View: Management > Martinez, A
+- Prediction View: Management > Martinez, A > History
+
+**Common Elements Across Views:**
+- Patient identifier (name, age, sex) always visible
+- Time indicators (current time, ICU duration)
+- Risk score displayed in all views (different formats)
+- Consistent color coding (red/yellow/green)
+
+**Data Refresh:**
+- Management View: Auto-refresh every 5 minutes
+- Patient View: Auto-refresh timeline every 2 minutes
+- Prediction View: Manual refresh (historical data)
+
+**Access Control:**
+- All views accessible to all clinical users
+- No role-based view restrictions
+- Management View is default landing page

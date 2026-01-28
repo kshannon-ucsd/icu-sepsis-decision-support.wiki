@@ -1,10 +1,10 @@
 # Technical Design Document (TDD)
 ## ICU Sepsis Risk Monitoring & Decision Support System
 
-> Version: 1.1 (PRD-Aligned)  
+> Version: 2.0 (Controller-Based Architecture)  
 > Owner: DSC 180 Team  
 > Status: Active / Build-Ready  
-> Last Updated: 2026-01-20
+> Last Updated: 2026-01-27
 
 ---
 
@@ -50,269 +50,812 @@ This TDD focuses on:
 
 ## 3. System Architecture (Build Target)
 
-### Architecture Pattern
-**Modular monolith** with clearly defined internal modules and contracts.
+### 3.1 Architecture Pattern
 
-### High-Level Data Flow
+**Controller-based architecture** with three independent controllers managing distinct responsibilities:
+
+1. **Ingestion Controller** — Feature engineering pipeline
+2. **ML Controller** — Risk prediction inference
+3. **Rendering Controller** — API layer for frontend
+
+### 3.2 High-Level Data Flow
 
 ```
-MIMIC Data
-   ↓
-Replay Engine
-   ↓
-Unified Events Store
-   ↓
-Patient State Store
-   ↓
-Model Adapter (Black Box)
-   ↓
-Post-Processing (Smoothing + Ranking)
-   ↓
-API Layer
-   ↓
-Frontend (Unit Board + Patient View)
+MIMIC Data (Static)
+    ↓
+icu_feature_events (Raw events)
+    ↓
+Ingestion Controller (Hourly aggregation)
+    ↓
+icu_hourly_feature_matrix (ML-ready features)
+    ↓
+ML Controller (Periodic inference)
+    ↓
+icu_hourly_predictions (Risk scores)
+    ↓
+Rendering Controller (API endpoints)
+    ↓
+Frontend (Management / Patient / Prediction Views)
 ```
 
----
+### 3.3 Controller Responsibilities
 
-## 4. Core Backend Modules
+| Controller | Trigger | Input | Output | Purpose |
+|------------|---------|-------|--------|---------|
+| **Ingestion** | Periodic (hourly) | icu_feature_events | icu_hourly_feature_matrix | Feature engineering & aggregation |
+| **ML** | Periodic (hourly) | icu_hourly_feature_matrix | icu_hourly_predictions | Run sepsis risk inference |
+| **Rendering** | API request | All tables | JSON responses | Serve data to frontend views |
 
-### 4.1 Replay Engine
-**Purpose:** Make retrospective ICU data behave like a live ICU.
+### 3.4 Deployment Model
 
-Responsibilities:
-- Select N ICU stays
-- Maintain per-patient time cursor
-- Advance time in fixed steps (default: 1 hour)
-- Emit events up to current simulated time
+**Replay Mode (MVP):**
+- All controllers run on single server
+- Time-stepped simulation through historical ICU data
+- SQLite or PostgreSQL database
+- Controllers triggered sequentially per timestep
 
-Key invariants:
-- Deterministic stepping
-- No access to future events
-- Clear separation between observed vs simulated time
-
----
-
-### 4.2 Unified Event Ingestion
-
-**Table:** `events_unified`
-
-- Normalizes vitals, labs, meds, and procedures
-- Stores raw timestamped events
-- Acts as single source of truth for replay
-
-Fields (conceptual):
-- stay_id
-- event_time
-- event_type (vital, lab, med, procedure)
-- name
-- value
-- units
-- source
+**Production Mode (Future):**
+- Ingestion Controller: Real-time event processor
+- ML Controller: Scheduled batch inference (e.g., every 10 min)
+- Rendering Controller: Always-on API service
+- Database: PostgreSQL with replication
 
 ---
 
-### 4.3 Patient State Store
+## 4. Data Schema
 
-**Table:** `patient_state_hourly`
+### 4.1 Entity-Relationship Diagram
 
-Stores the **latest known state at each timestep**.
+```mermaid
+erDiagram
 
-Includes:
-- Latest vitals/labs
-- Time since last measurement
-- Measurement frequency per variable
+  icu_stay_summary {
+    int stay_id PK
+    int subject_id
+    int hadm_id
+    datetime intime
+    datetime outtime
+    int age_at_admit
+    string sex
+    string ethnicity
+    string insurance
+    string first_careunit
+    string admission_type
+    string admission_source
+    int elixhauser_score
+    string elixhauser_flags
+    string chronic_conditions_text
+    float baseline_creatinine
+    float baseline_lactate
+    float baseline_sofa
+  }
+
+  feature_catalog {
+    int feature_id PK
+    string feature_name
+    string feature_category
+    string unit
+    string description
+    string value_type
+  }
+
+  icu_feature_events {
+    int event_id PK
+    int stay_id FK
+    int feature_id FK
+    datetime event_time
+    float value_numeric
+    string value_text
+    string source_table
+    string confidence_flag
+    datetime windowed_hour
+  }
+
+  icu_hourly_feature_matrix {
+    int stay_id PK_FK
+    datetime state_time PK
+    float hours_since_icu
+    float hr_last
+    float hr_mean_1h
+    float hr_slope_3h
+    float map_last
+    float map_min_3h
+    float rr_last
+    float temp_last
+    float spo2_last
+    float wbc_last
+    float lactate_last
+    float lactate_max_6h
+    float creatinine_last
+    float urine_6h
+    float fluids_6h
+    boolean on_vasopressor
+    boolean on_antibiotics
+    float data_completeness
+    boolean missing_hr_flag
+    string phenotype_cluster
+    string trajectory_cluster
+    float gcs_last
+    float bilirubin_last
+    string vent_status
+  }
+
+  icu_hourly_predictions {
+    int score_id PK
+    int stay_id FK
+    datetime state_time
+    string model_name
+    float risk_6h
+    float risk_12h
+    float risk_delta_1h
+    string calibration_bin
+    string model_version
+  }
+
+  icu_stay_summary ||--o{ icu_feature_events : "has_events"
+  feature_catalog ||--o{ icu_feature_events : "describes_feature"
+  icu_stay_summary ||--o{ icu_hourly_feature_matrix : "has_hourly_state"
+  icu_stay_summary ||--o{ icu_hourly_predictions : "has_predictions"
+```
+
+### 4.2 Table Descriptions
+
+#### icu_stay_summary
+**Purpose:** Patient demographics, admission details, and baseline clinical values.
+
+**Key Fields:**
+- `stay_id` — Primary identifier for ICU stay
+- `intime/outtime` — ICU admission/discharge timestamps
+- `elixhauser_score` — Comorbidity burden index
+- `baseline_*` — Baseline clinical values for deviation calculation
+
+**Cardinality:** 1 row per ICU stay
+
+**Used By:** All views (demographics display), Ingestion Controller (baseline calculation)
+
+---
+
+#### feature_catalog
+**Purpose:** Metadata registry for all clinical features (data dictionary).
+
+**Key Fields:**
+- `feature_name` — Standardized feature name (e.g., "heart_rate")
+- `feature_category` — vital / lab / medication / procedure / derived
+- `unit` — Measurement unit for display (bpm, mmHg, etc.)
+
+**Cardinality:** ~100-300 rows (feature types)
+
+**Used By:** Rendering Controller (add units to API responses), UI (display metadata)
+
+---
+
+#### icu_feature_events
+**Purpose:** Raw timestamped clinical events (normalized event store).
+
+**Key Fields:**
+- `event_time` — Exact timestamp of event
+- `feature_id` — References feature_catalog
+- `value_numeric / value_text` — Event value
+- `windowed_hour` — Pre-computed hourly bin for aggregation
+
+**Cardinality:** ~100-500 events per patient-hour
+
+**Used By:** 
+- Ingestion Controller (source data for feature engineering)
+- Patient View (1-hour activity timeline)
+
+**Data Flow:** MIMIC raw data → ETL → icu_feature_events
+
+---
+
+#### icu_hourly_feature_matrix
+**Purpose:** Pre-computed hourly feature vectors ready for ML inference.
+
+**Key Fields:**
+- `state_time` — Hourly timestamp (e.g., 2026-01-27 10:00:00)
+- `hr_last, hr_mean_1h, hr_slope_3h` — Vital sign features (current + temporal)
+- `lactate_last, lactate_max_6h` — Lab features with lookback windows
+- `on_vasopressor, on_antibiotics` — Therapy indicators
+- `data_completeness` — Fraction of features present (0.0-1.0)
+
+**Cardinality:** 1 row per patient per hour
+
+**Used By:**
+- Ingestion Controller (writes rows)
+- ML Controller (reads for inference)
+- Prediction View (feature inspection)
+
+**Feature Engineering:** 
+- Temporal aggregates (mean, min, max, slope)
+- Baseline deviations (computed using icu_stay_summary)
 - Missingness indicators
-- Patient baseline values
-
-This table is the primary input to the model adapter.
 
 ---
 
-## 5. Feature Construction
+#### icu_hourly_predictions
+**Purpose:** Model predictions and risk scores.
 
-### Feature Families
-- Current value (at time t)
-- Trend features (slopes, deltas)
-- Volatility (range, std)
-- Threshold crossings
-- Measurement intensity
-- Baseline deviations
-- Context (age, comorbidities, meds)
+**Key Fields:**
+- `state_time` — Links to icu_hourly_feature_matrix.state_time
+- `risk_6h / risk_12h` — Predicted sepsis probability (0.0-1.0)
+- `risk_delta_1h` — Change from previous hour
+- `model_version` — Model version used for inference
 
-### Baseline Strategy
-- Computed per patient
-- Derived from early stable ICU window or rolling robust baseline
-- Stored and versioned separately from features
+**Cardinality:** 1 row per patient per hour (typically)
 
----
-
-## 6. Model Integration
-
-### Model Adapter (Black-Box Interface)
-
-**Table:** `model_scores`
-
-The model is treated as a black box.
-
-Inputs:
-- PatientState at time t
-
-Outputs:
-- risk_raw (P(sepsis within 6h))
-- model_version
-- inference_time
-
-No model internals are exposed downstream.
+**Used By:**
+- ML Controller (writes predictions)
+- Rendering Controller (serves to all views)
+- Management View (current risk display)
+- Prediction View (historical risk trajectory)
 
 ---
 
-## 7. Alert Lifecycle & Ranking
+### 4.3 Data Pipeline Flow
 
-### Alert Objects
+```
+┌─────────────────────────────────────────────────┐
+│ Stage 1: Data Preparation (Offline)            │
+├─────────────────────────────────────────────────┤
+│ MIMIC → ETL → icu_stay_summary                 │
+│                  ├→ feature_catalog              │
+│                  └→ icu_feature_events          │
+└─────────────────────────────────────────────────┘
+                     ↓
+┌─────────────────────────────────────────────────┐
+│ Stage 2: Feature Engineering (Ingestion)       │
+├─────────────────────────────────────────────────┤
+│ Ingestion Controller:                           │
+│  - Read icu_feature_events (hourly window)     │
+│  - Aggregate vitals (mean, min, max, slope)    │
+│  - Compute baseline deviations                  │
+│  - Write → icu_hourly_feature_matrix           │
+└─────────────────────────────────────────────────┘
+                     ↓
+┌─────────────────────────────────────────────────┐
+│ Stage 3: ML Inference (ML Controller)          │
+├─────────────────────────────────────────────────┤
+│ ML Controller:                                  │
+│  - Read icu_hourly_feature_matrix              │
+│  - Load trained model                           │
+│  - Run inference (predict sepsis risk)          │
+│  - Write → icu_hourly_predictions              │
+└─────────────────────────────────────────────────┘
+                     ↓
+┌─────────────────────────────────────────────────┐
+│ Stage 4: Frontend Serving (Rendering)          │
+├─────────────────────────────────────────────────┤
+│ Rendering Controller:                           │
+│  - Query all tables                             │
+│  - Join, aggregate, format                      │
+│  - Serve JSON via API endpoints                 │
+│  - Push to Management/Patient/Prediction Views  │
+└─────────────────────────────────────────────────┘
+```
 
-**Table:** `alerts`
-- alert_id
-- stay_id
-- start_time
-- end_time
-- current_status (active/resolved)
+### 4.4 Temporal Alignment Strategy
 
-**Table:** `alert_history`
-- alert_id
-- timestamp
-- risk_raw
-- risk_smoothed
+**Key Principle:** All tables use `state_time` aligned to hourly boundaries.
 
-### Alert Logic
-- Threshold-based activation
-- Debounce logic to prevent flicker
-- Episode-based grouping
-- Alerts resolve when risk drops below threshold for N steps
+**Example Timeline:**
+```
+Event Time         Windowed Hour    Feature Matrix    Prediction
+──────────────────────────────────────────────────────────────────
+09:03 HR=95        09:00:00         hr_last=95        —
+09:17 HR=98        09:00:00         hr_mean_1h=96.5   —
+09:42 Lactate=2.1  09:00:00         lactate_last=2.1  —
+                                    ↓
+                                   [Ingestion Controller]
+                                    ↓
+                   10:00:00         (aggregated)      —
+                                    ↓
+                                   [ML Controller]
+                                    ↓
+                   10:00:00         —                 risk_6h=0.68
+```
 
-### Unit-Level Ranking
-Ranking score may combine:
-- Smoothed risk
-- Risk acceleration
-- Newly high-risk flag
-- Data completeness
+**Processing Logic:**
+1. Events timestamped with exact `event_time`
+2. `windowed_hour` pre-computed for grouping (e.g., 09:03 → 09:00)
+3. Ingestion Controller aggregates events into hourly features
+4. ML Controller predicts at top of hour (10:00, 11:00, etc.)
 
-Exact weights configurable and documented.
+### 4.5 Key Design Decisions
+
+| Decision | Rationale |
+|----------|-----------|
+| **Normalized event store** (icu_feature_events) | Flexibility to add new features without schema changes |
+| **Pre-computed hourly matrix** | Separate feature engineering from ML inference |
+| **JSONB for comorbidities** | Elixhauser flags vary, avoid 30+ boolean columns |
+| **Temporal features in matrix** | Slopes and aggregates pre-computed for efficiency |
+| **windowed_hour pre-computation** | Faster GROUP BY queries in Ingestion Controller |
+| **Separate predictions table** | Enables multi-model comparison and versioning |
+
+### 4.6 Missing Data Strategy
+
+**Explicit Tracking:**
+- `data_completeness` score (0.0 to 1.0) in feature matrix
+- `missing_hr_flag` and similar boolean flags
+- `confidence_flag` in events table (high/medium/low/imputed)
+
+**Display:**
+- Management View: Data completeness badge (🟢🟡🔴)
+- Patient View: "Last measured X hours ago" indicators
+- Prediction View: Overlay missingness patterns on trajectory graph
+
+**Model Handling:**
+- Missingness as explicit features (e.g., `time_since_last_hr`)
+- Imputation strategy documented in ML Controller
+- Predictions flagged when data completeness < threshold
 
 ---
 
-## 8. Interpretability Pipeline
+## 5. Ingestion Controller Specification
 
-### Explanation Objects
+### 5.1 Overview
+The Ingestion Controller transforms raw events into ML-ready hourly features.
 
-**Table:** `alert_explanations`
-- alert_id
-- signal_name
-- explanation_text
-- magnitude
-- direction
+**Responsibilities:**
+- Monitor icu_feature_events for new entries
+- Aggregate events into hourly windows
+- Compute temporal features (trends, aggregates)
+- Calculate baseline deviations
+- Write to icu_hourly_feature_matrix
 
-Explanations are:
-- Trend-based
-- Baseline-relative
-- Human-readable
-- Deterministic (template-based)
+### 5.2 Feature Engineering Pipeline
 
-### Confounder Engine
+**Feature Families:**
 
-**Table:** `alert_confounders`
-- alert_id
-- confounder_type
-- description
+| Family | Examples | Computation |
+|--------|----------|-------------|
+| **Current Value** | hr_last, map_last | Most recent value in window |
+| **Temporal Aggregates** | hr_mean_1h, map_min_3h | Mean, min, max over lookback |
+| **Trends** | hr_slope_3h | Linear regression slope |
+| **Baseline Deviation** | hr_delta_baseline | (current - baseline) / baseline |
+| **Cumulative** | urine_6h, fluids_6h | Sum over lookback window |
+| **Therapy Indicators** | on_vasopressor | Boolean presence in window |
+| **Data Quality** | data_completeness | Fraction of non-null features |
 
-Rules include:
-- Beta blockers
-- Chronic tachycardia
-- Chemotherapy / immunosuppression
-- Known chronic lab abnormalities
+### 5.3 Baseline Strategy
+- Patient-specific baselines stored in icu_stay_summary
+- Computed from early stable ICU window (first 6-12 hours)
+- Fields: baseline_creatinine, baseline_lactate, baseline_sofa
+- Used to compute deviation features
+
+### 5.4 Processing Cadence
+- **Trigger:** Hourly (on wall-clock hour boundaries)
+- **Lookback:** Configurable windows (1h, 3h, 6h, 12h, 24h)
+- **Output:** One row per patient per hour in icu_hourly_feature_matrix
+
+---
+
+## 6. ML Controller Specification
+
+### 6.1 Model Integration Pattern
+**Black-box adapter:** Model is treated as replaceable component.
+
+**Interface:**
+```python
+def predict_sepsis_risk(features: dict) -> dict:
+    """
+    Input: features from icu_hourly_feature_matrix (as dict)
+    Output: {
+        'risk_6h': float,
+        'risk_12h': float,
+        'model_version': str
+    }
+    """
+```
+
+### 6.2 Inference Workflow
+1. Query icu_hourly_feature_matrix for unpredicted rows
+2. Load model from registry
+3. Batch inference (process multiple patients simultaneously)
+4. Write results to icu_hourly_predictions
+5. Compute risk_delta_1h (change from previous hour)
+
+### 6.3 Model Versioning
+- Multiple model versions can coexist
+- Predictions tagged with model_version
+- Enables A/B testing and rollback
+
+### 6.4 Processing Cadence
+- **Trigger:** Periodic (every 10-60 minutes)
+- **Input:** icu_hourly_feature_matrix
+- **Output:** icu_hourly_predictions
+
+---
+
+## 7. Rendering Controller Specification
+
+### 7.1 Responsibilities
+**API layer for frontend views:**
+- Expose REST API endpoints
+- Query and aggregate data from all tables
+- Generate interpretability explanations
+- Handle real-time data requests with caching
+
+### 7.2 Interpretability Engine
+
+**Explanation Generation:**
+- Trend-based explanations (e.g., "HR increasing by 15% over 3 hours")
+- Baseline-relative explanations (e.g., "MAP 12% below patient baseline")
+- Human-readable clinical language
+- Deterministic (template-based, no model internals)
+
+**Confounder Detection:**
+- Rule-based confounder identification
+- Examples: Beta blockers masking tachycardia, chronic lab abnormalities
+- Sourced from icu_stay_summary.elixhauser_flags and medication data
+
+### 7.3 Data Aggregation Logic
+- Join data across tables as needed for each view
+- Use feature_catalog to add units and descriptions
+- Compute derived metrics (priority scores, trend indicators)
+- Cache frequently accessed data
+
+### 7.4 Real-time vs Cached Data
+- **Real-time:** Current risk scores, recent events (Patient View)
+- **Cached:** Historical predictions, demographics (Prediction View)
+- **Hybrid:** Management View (cached with periodic refresh)
+
+---
+
+## 8. Unit-Level Ranking & Priority
+
+### 8.1 Priority Score Algorithm
+
+**Objective:** Surface patients who are both high-risk AND rapidly worsening.
+
+**Formula:**
+```
+Priority Score = risk_6h + k × max(0, risk_delta_1h)
+
+where:
+  risk_6h = current risk score from icu_hourly_predictions
+  risk_delta_1h = change from previous hour
+  k = 1.5 (tunable parameter)
+```
+
+**Sorting:** All patients sorted by Priority Score descending
+
+### 8.2 Trend Indicators
+
+**Display rules (threshold X = 5 percentage points):**
+- ↑ if risk_delta_1h ≥ +0.05
+- ↓ if risk_delta_1h ≤ -0.05
+- → otherwise
+
+### 8.3 Color Thresholds
+- Red: risk_6h ≥ 0.70 or risk_delta_1h ≥ +0.25
+- Yellow: risk_6h 0.30-0.70
+- Green: risk_6h < 0.30
 
 ---
 
 ## 9. Transparency & Trust Signals
 
+### 9.1 System Transparency
 Exposed to frontend:
 - Prediction horizon (6 hours)
 - Model firing rate (unit-level)
 - Precision at operating point
 - Data completeness indicators
 - Refresh cadence
+- Model version in use
 
-No hidden logic or silent thresholds.
+### 9.2 Trust Building
+- No hidden logic or silent thresholds
+- All decisions explainable
+- Data quality explicitly shown
+- Model uncertainty communicated when appropriate
 
 ---
 
-## 10. API Contracts (Core)
+## 10. API Contracts (Rendering Controller Endpoints)
 
-### `/unit-board`
-Returns ranked list of patients with:
-- risk_smoothed
-- trend label
-- newly_high flag
-- data_quality badge
+### 10.1 Management View Endpoints
 
-### `/patient/{stay_id}`
-Returns:
-- risk trajectory
-- deterioration timeline
-- explanations
-- confounders
-- therapy context
+**GET `/api/v1/management/patients`**
 
-### `/alerts/{alert_id}`
-Returns:
-- alert history
-- explanation breakdown
-- transparency metadata
+Returns list of all active ICU patients with current risk status.
+
+**Response:**
+```json
+{
+  "patients": [
+    {
+      "stay_id": 30001,
+      "bed": "ICU-12",
+      "age": 67,
+      "sex": "M",
+      "hours_in_icu": 48.3,
+      "current_risk": {
+        "risk_6h": 0.68,
+        "risk_delta_1h": 0.12,
+        "trend": "increasing",
+        "category": "high"
+      },
+      "priority_score": 86.0,
+      "data_completeness": 0.95,
+      "last_update": "2026-01-27T10:00:00Z"
+    }
+  ],
+  "summary": {
+    "total_patients": 15,
+    "high_risk_count": 3,
+    "moderate_risk_count": 7,
+    "low_risk_count": 5
+  },
+  "timestamp": "2026-01-27T10:30:00Z"
+}
+```
+
+**Data Sources:**
+- icu_stay_summary (demographics)
+- icu_hourly_predictions (latest risk score)
+- icu_hourly_feature_matrix (data completeness)
+
+---
+
+### 10.2 Patient View Endpoints
+
+**GET `/api/v1/patient/{stay_id}/current`**
+
+Returns current patient state and 1-hour activity timeline.
+
+**Response:**
+```json
+{
+  "patient": {
+    "stay_id": 30001,
+    "demographics": {
+      "age": 67,
+      "sex": "M",
+      "admission_time": "2026-01-25T14:30:00Z",
+      "hours_in_icu": 48.3
+    },
+    "comorbidities": ["diabetes", "hypertension"]
+  },
+  "current_vitals": {
+    "heart_rate": {
+      "value": 110,
+      "time": "2026-01-27T10:25:00Z",
+      "baseline": 93,
+      "unit": "bpm"
+    },
+    "map": {
+      "value": 78,
+      "time": "2026-01-27T10:25:00Z",
+      "baseline": 85,
+      "unit": "mmHg"
+    }
+  },
+  "one_hour_timeline": [
+    {
+      "time": "2026-01-27T10:25:00Z",
+      "feature": "heart_rate",
+      "value": 110,
+      "unit": "bpm"
+    },
+    {
+      "time": "2026-01-27T10:15:00Z",
+      "feature": "lactate",
+      "value": 2.8,
+      "unit": "mmol/L"
+    }
+  ],
+  "current_risk": {
+    "risk_6h": 0.75,
+    "explanation": "Elevated risk due to rising heart rate (+18% from baseline), declining MAP, and elevated lactate."
+  },
+  "timestamp": "2026-01-27T10:30:00Z"
+}
+```
+
+**Data Sources:**
+- icu_stay_summary (demographics, baselines)
+- icu_feature_events (timeline, filtered to last hour)
+- icu_hourly_predictions (current risk)
+- feature_catalog (units, descriptions)
+
+---
+
+### 10.3 Prediction View Endpoints
+
+**GET `/api/v1/patient/{stay_id}/predictions`**
+
+Returns complete prediction history for a patient.
+
+**Query Parameters:**
+- `start_time` (optional): Filter predictions after this time
+- `end_time` (optional): Filter predictions before this time
+- `limit` (optional): Max number of results
+
+**Response:**
+```json
+{
+  "stay_id": 30001,
+  "patient": {
+    "admission_time": "2026-01-25T14:30:00Z",
+    "total_icu_hours": 48.3
+  },
+  "predictions": [
+    {
+      "state_time": "2026-01-27T10:00:00Z",
+      "risk_6h": 0.75,
+      "risk_12h": 0.68,
+      "risk_delta_1h": 0.08,
+      "model_version": "v2.1",
+      "data_completeness": 0.95
+    },
+    {
+      "state_time": "2026-01-27T09:00:00Z",
+      "risk_6h": 0.67,
+      "risk_12h": 0.62,
+      "risk_delta_1h": 0.05,
+      "model_version": "v2.1",
+      "data_completeness": 0.93
+    }
+  ],
+  "clinical_events": [
+    {
+      "time": "2026-01-26T14:00:00Z",
+      "type": "medication",
+      "description": "Antibiotics started"
+    }
+  ],
+  "timestamp": "2026-01-27T10:30:00Z"
+}
+```
+
+**Data Sources:**
+- icu_hourly_predictions (all predictions for stay)
+- icu_stay_summary (admission time for x-axis)
+- icu_feature_events (clinical events for overlay)
+
+---
+
+### 10.4 Additional Endpoints
+
+**GET `/api/v1/patient/{stay_id}/features/{state_time}`**
+
+Returns detailed feature values at specific time point (for debugging/inspection).
+
+**GET `/api/v1/system/status`**
+
+Returns system health, controller status, and processing delays.
+
+**Response:**
+```json
+{
+  "controllers": {
+    "ingestion": {
+      "status": "healthy",
+      "last_run": "2026-01-27T10:00:00Z",
+      "processing_lag_minutes": 2
+    },
+    "ml": {
+      "status": "healthy",
+      "last_run": "2026-01-27T10:05:00Z",
+      "model_version": "v2.1"
+    },
+    "rendering": {
+      "status": "healthy",
+      "response_time_ms": 45
+    }
+  },
+  "database": {
+    "status": "healthy",
+    "total_stays": 150,
+    "active_stays": 15
+  }
+}
+```
 
 ---
 
 ## 11. Demo / Replay Mode
 
-### ICU Shift Simulation
-- Step-based or continuous play
-- Clearly labeled simulated time
-- Curated 2–3 ICU stays
+### 11.1 ICU Shift Simulation
 
-### Non-Goals
+**Replay Architecture:**
+- Time-stepped simulation through icu_feature_events
+- Controllers process data sequentially at each timestep
+- Clearly labeled simulated time vs wall-clock time
+
+**Replay Workflow:**
+1. Load N ICU stays from icu_stay_summary
+2. Initialize simulation clock (T=0 = earliest admission time)
+3. **Step forward (e.g., 1 hour):**
+   - Ingestion Controller processes events up to T
+   - ML Controller generates predictions at T
+   - Rendering Controller serves current state
+4. Repeat until all stays complete
+
+**Demo Configuration:**
+- Curated 2-3 ICU stays with different trajectories
+- One develops sepsis, one remains stable, one borderline
+- Demonstrates all three views with realistic data
+
+### 11.2 Non-Goals
 - No clinician interaction affecting model
 - No treatment simulation
+- No real-time EHR integration
 
 ---
 
 ## 12. Auditability & Reproducibility
 
-- All inferences logged with timestamps
-- Feature pipeline versioned
-- Deterministic replay from raw data
-- Reproducible from fresh clone using Docker
+### 12.1 Logging & Provenance
+- All predictions logged in icu_hourly_predictions with timestamps
+- Model version tracked for every inference
+- Feature engineering pipeline versioned
+- All data transformations deterministic
+
+### 12.2 Reproducibility Requirements
+- Deterministic replay from raw MIMIC data
+- Docker container with pinned dependencies
+- Reproducible from fresh clone
+- Seed control for any stochastic components
+
+### 12.3 Audit Trail
+- Full lineage: raw event → feature → prediction → API response
+- Immutable prediction records
+- Query history available for review
 
 ---
 
 ## 13. Risks & Mitigations
 
 | Risk | Mitigation |
-|----|----|
-| Alert fatigue | High-specificity thresholds |
-| Missing data | Explicit indicators + UI cues |
-| Confounders | Rule-based confounder engine |
-| Overfitting | Patient-level splits |
-| Misinterpretation | Strong interpretability + transparency |
+|------|------------|
+| **Alert fatigue** | High-specificity thresholds, priority ranking |
+| **Missing data** | Explicit indicators, data completeness scores |
+| **Confounders** | Rule-based confounder detection, baseline tracking |
+| **Overfitting** | Patient-level splits, temporal validation |
+| **Misinterpretation** | Strong interpretability, transparency signals |
+| **Controller failures** | Health checks, graceful degradation |
+| **Data pipeline lag** | Processing delay monitoring, alerts |
+| **Model drift** | Version tracking, performance monitoring |
 
 ---
 
 ## 14. Build Readiness Checklist
 
-- [x] Architecture locked
-- [x] Core schemas defined
-- [x] Data contracts specified
-- [x] Model treated as replaceable
-- [x] Replay-first development
-- [x] PRD-aligned features only
+- [x] Architecture locked (controller-based)
+- [x] Core schemas defined (5 tables with ER diagram)
+- [x] Data contracts specified (API endpoints)
+- [x] Model treated as replaceable (black-box adapter)
+- [x] Replay-first development (time-stepped simulation)
+- [x] PRD-aligned features (three views, three controllers)
+- [x] Controller specifications complete
+- [x] Missing data strategy defined
+
+---
+
+## 15. Next Steps
+
+### Phase 1: Data Pipeline (Weeks 1-2)
+1. ETL: MIMIC → icu_stay_summary, feature_catalog, icu_feature_events
+2. Implement Ingestion Controller
+3. Validate icu_hourly_feature_matrix generation
+
+### Phase 2: ML Integration (Weeks 3-4)
+4. Implement ML Controller with stub model
+5. Train baseline sepsis prediction model
+6. Populate icu_hourly_predictions
+
+### Phase 3: API & Frontend (Weeks 5-6)
+7. Implement Rendering Controller with all endpoints
+8. Build Management View UI
+9. Build Patient View UI
+10. Build Prediction View UI
+
+### Phase 4: Integration & Demo (Week 7)
+11. End-to-end replay mode testing
+12. Curate demo ICU stays
+13. Performance optimization
 
 ---
 
