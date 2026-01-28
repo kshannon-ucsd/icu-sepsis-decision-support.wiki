@@ -152,8 +152,8 @@ erDiagram
   }
 
   icu_hourly_feature_matrix {
-    int stay_id PK_FK
-    datetime state_time PK
+    int stay_id FK
+    datetime state_time
     float hours_since_icu
     float hr_last
     float hr_mean_1h
@@ -250,6 +250,8 @@ erDiagram
 
 #### icu_hourly_feature_matrix
 **Purpose:** Pre-computed hourly feature vectors ready for ML inference.
+
+**Primary Key:** Composite key on (`stay_id`, `state_time`)
 
 **Key Fields:**
 - `state_time` — Hourly timestamp (e.g., 2026-01-27 10:00:00)
