@@ -6,9 +6,10 @@ Welcome to the project wiki! This system provides interpretable early warning si
 
 **Architecture Redesign (January 2026):**
 - Migrated from two-level (nurse/physician) to **three-view architecture**
-- Implemented **controller-based backend** (Ingestion, ML, Rendering)
+- Implemented **engine-based backend** (3 controllers, 6 engines)
 - Redesigned **database schema** with 5 core tables
 - Updated all workflows to support new view paradigm
+- Added architecture diagram to TDD
 
 ## 🏗️ Architecture Overview
 
@@ -17,10 +18,16 @@ Welcome to the project wiki! This system provides interpretable early warning si
 2. **Patient View** — Real-time monitoring with 1-hour activity timeline
 3. **Prediction View** — Historical risk trajectory over entire ICU stay
 
-### Three-Controller Backend
-1. **Ingestion Controller** — Feature engineering pipeline (hourly)
-2. **ML Controller** — Sepsis risk prediction (hourly)
+### Engine-Based Backend
+
+**3 Controllers (Orchestration):**
+1. **Ingestion Controller** — Coordinates data ingestion and feature engineering
+2. **Scoring Controller** — Coordinates ML inference pipeline
 3. **Rendering Controller** — API layer for frontend views
+
+**6 Engines (Processing):**
+- **Backend Engines:** Upsert, DB, ML
+- **View Engines:** Prediction, Patient, MGT
 
 ### Database Schema
 - `icu_stay_summary` — Patient demographics and baselines
@@ -44,9 +51,10 @@ Complete product specification including:
 **Version 2.0** | Updated: 2026-01-27
 
 Technical implementation details:
-- Controller-based architecture
-- Data schema with ER diagrams
-- Feature engineering pipeline
+- Engine-based architecture (3 controllers, 6 engines)
+- Architecture diagram with data flow
+- Data schema with ER diagrams (5 tables)
+- Engine specifications (Upsert, DB, ML, Prediction, Patient, MGT)
 - API contracts for three views
 
 ## 🎯 Key Features
@@ -61,16 +69,22 @@ Technical implementation details:
 ## 🔄 Data Pipeline Flow
 
 ```
-Raw Events → Ingestion Controller → Feature Matrix
-                                          ↓
-                                    ML Controller
-                                          ↓
-                                   Predictions Table
-                                          ↓
-                                 Rendering Controller
-                                          ↓
-                            Management / Patient / Prediction Views
+Raw Events
+    ↓
+Ingestion Controller
+    ├→ Upsert Engine → Patients & Events Tables
+    └→ DB Engine → Feature Matrix
+         ↓
+Scoring Controller
+    └→ ML Engine → Predictions Table
+         ↓
+Rendering Controller
+    ├→ MGT Engine → Management View
+    ├→ Patient Engine → Patient View
+    └→ Prediction Engine → Prediction View
 ```
+
+![Architecture Diagram](DSC%20180%20Data%20Product%20Architecture.jpg)
 
 ## 🚀 Quick Start
 
@@ -88,4 +102,4 @@ Raw Events → Ingestion Controller → Feature Matrix
 
 ---
 
-*Last updated: 2026-01-27 | Version 2.0 (Three-View Architecture)*
+*Last updated: 2026-01-28 | Version 2.0 (Engine-Based Architecture)*

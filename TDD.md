@@ -1,10 +1,10 @@
 # Technical Design Document (TDD)
 ## ICU Sepsis Risk Monitoring & Decision Support System
 
-> Version: 2.0 (Controller-Based Architecture)  
+> Version: 2.0 (Engine-Based Architecture)  
 > Owner: DSC 180 Team  
 > Status: Active / Build-Ready  
-> Last Updated: 2026-01-27
+> Last Updated: 2026-01-28
 
 ---
 
@@ -15,9 +15,10 @@ This Technical Design Document specifies the **implementation-ready technical ar
 The system provides an **interpretable, near-term (6-hour horizon) sepsis risk signal** to support ICU clinician prioritization and early assessment.
 
 This TDD focuses on:
+- **Engine-based architecture** with 3 controllers and 6 processing engines
 - Replay-based ICU simulation using MIMIC
 - State-based patient monitoring
-- Model integration via a black-box adapter
+- Model integration via black-box ML Engine
 - Interpretability and confounder surfacing
 - Ranking, smoothing, and alert lifecycle logic
 - Auditability, reproducibility, and demo readiness
@@ -52,53 +53,106 @@ This TDD focuses on:
 
 ### 3.1 Architecture Pattern
 
-**Controller-based architecture** with three independent controllers managing distinct responsibilities:
+**Engine-based architecture** with three controllers and six engines managing distinct responsibilities:
 
-1. **Ingestion Controller** — Feature engineering pipeline
-2. **ML Controller** — Risk prediction inference
-3. **Rendering Controller** — API layer for frontend
+**Controllers (Orchestration Layer):**
+1. **Ingestion Controller** — Coordinates data ingestion and feature engineering
+2. **Scoring Controller** — Coordinates ML inference pipeline
+3. **Rendering Controller** — API layer for frontend views
 
-### 3.2 High-Level Data Flow
+**Engines (Processing Layer):**
+- **Backend Engines:**
+  - **Upsert Engine** — Insert/update patient and event data
+  - **DB Engine** — Feature engineering and model preparation
+  - **ML Engine** — Sepsis risk prediction inference
+- **View Engines:**
+  - **Prediction Engine** — Format prediction history data
+  - **Patient Engine** — Format current patient state data
+  - **MGT Engine** — Format management view data
+
+### 3.2 Architecture Diagram
+
+![Data Product Architecture](DSC%20180%20Data%20Product%20Architecture.jpg)
+
+*Figure 1: Complete system architecture showing controllers, engines, and data flow*
+
+### 3.3 High-Level Data Flow
 
 ```
-MIMIC Data (Static)
+MIMIC Data (Raw Events)
     ↓
-icu_feature_events (Raw events)
+┌─────────────────────────────────────┐
+│   INGESTION CONTROLLER              │
+├─────────────────────────────────────┤
+│   → Upsert Engine                   │
+│      ↓                               │
+│   Patients Table + Event Tables     │
+│      ↓                               │
+│   → DB Engine                        │
+│      ↓                               │
+│   Model Ready Table                 │
+└─────────────────────────────────────┘
     ↓
-Ingestion Controller (Hourly aggregation)
+┌─────────────────────────────────────┐
+│   SCORING CONTROLLER                │
+├─────────────────────────────────────┤
+│   → ML Engine                       │
+│      ↓                               │
+│   Prediction Result Table           │
+└─────────────────────────────────────┘
     ↓
-icu_hourly_feature_matrix (ML-ready features)
-    ↓
-ML Controller (Periodic inference)
-    ↓
-icu_hourly_predictions (Risk scores)
-    ↓
-Rendering Controller (API endpoints)
-    ↓
-Frontend (Management / Patient / Prediction Views)
+┌─────────────────────────────────────┐
+│   RENDERING CONTROLLER              │
+├─────────────────────────────────────┤
+│   → Prediction Engine → Prediction  │
+│   → Patient Engine → Patient View   │
+│   → MGT Engine → Management View    │
+└─────────────────────────────────────┘
 ```
 
-### 3.3 Controller Responsibilities
+### 3.4 Architecture Component Mapping
 
-| Controller | Trigger | Input | Output | Purpose |
-|------------|---------|-------|--------|---------|
-| **Ingestion** | Periodic (hourly) | icu_feature_events | icu_hourly_feature_matrix | Feature engineering & aggregation |
-| **ML** | Periodic (hourly) | icu_hourly_feature_matrix | icu_hourly_predictions | Run sepsis risk inference |
-| **Rendering** | API request | All tables | JSON responses | Serve data to frontend views |
+**Diagram Names → Actual Database Tables:**
 
-### 3.4 Deployment Model
+The architecture diagram uses simplified table names for clarity. Here's the mapping to actual implementation:
+
+| Diagram Name | Actual Table Name | Purpose |
+|--------------|-------------------|---------|
+| **Patients Table** | `icu_stay_summary` | Patient demographics and baselines |
+| **Event Description Table** | `feature_catalog` | Feature metadata dictionary |
+| **Event Tables** | `icu_feature_events` | Raw timestamped clinical events |
+| **Model Ready Table** | `icu_hourly_feature_matrix` | ML-ready feature vectors |
+| **Prediction Result Table** | `icu_hourly_predictions` | Risk scores and predictions |
+
+### 3.5 Controller & Engine Responsibilities
+
+| Component | Type | Trigger/Call | Input | Output | Purpose |
+|-----------|------|--------------|-------|--------|---------|
+| **Ingestion Controller** | Controller | Periodic (hourly) | Raw events | Commands | Orchestrate data ingestion pipeline |
+| **Upsert Engine** | Engine | From Ingestion | Event data | `icu_stay_summary`<br>`icu_feature_events` | Insert/update patients and events |
+| **DB Engine** | Engine | From Ingestion | `icu_feature_events`<br>`feature_catalog` | `icu_hourly_feature_matrix` | Feature engineering & aggregation |
+| **Scoring Controller** | Controller | Periodic (hourly) | Trigger | Commands | Orchestrate ML inference pipeline |
+| **ML Engine** | Engine | From Scoring | `icu_hourly_feature_matrix` | `icu_hourly_predictions` | Run sepsis risk prediction model |
+| **Rendering Controller** | Controller | API request | HTTP requests | JSON | Serve frontend API endpoints |
+| **Prediction Engine** | Engine | From Rendering | `icu_hourly_predictions` | View JSON | Format prediction history |
+| **Patient Engine** | Engine | From Rendering | Multiple tables | View JSON | Format current patient state |
+| **MGT Engine** | Engine | From Rendering | Multiple tables | View JSON | Format management overview |
+
+### 3.6 Deployment Model
 
 **Replay Mode (MVP):**
-- All controllers run on single server
+- All controllers and engines run on single server
 - Time-stepped simulation through historical ICU data
 - SQLite or PostgreSQL database
 - Controllers triggered sequentially per timestep
+- Engines called synchronously by controllers
 
 **Production Mode (Future):**
-- Ingestion Controller: Real-time event processor
-- ML Controller: Scheduled batch inference (e.g., every 10 min)
-- Rendering Controller: Always-on API service
+- Ingestion Controller + Upsert/DB Engines: Real-time event processor
+- Scoring Controller + ML Engine: Scheduled batch inference (e.g., every 10 min)
+- Rendering Controller + View Engines: Always-on API service
 - Database: PostgreSQL with replication
+- Engines can be distributed as microservices
 
 ---
 
@@ -395,14 +449,23 @@ Event Time         Windowed Hour    Feature Matrix    Prediction
 ## 5. Ingestion Controller Specification
 
 ### 5.1 Overview
-The Ingestion Controller transforms raw events into ML-ready hourly features.
+The Ingestion Controller orchestrates the data ingestion pipeline, coordinating the Upsert Engine and DB Engine to transform raw events into ML-ready hourly features.
 
 **Responsibilities:**
-- Monitor icu_feature_events for new entries
-- Aggregate events into hourly windows
-- Compute temporal features (trends, aggregates)
-- Calculate baseline deviations
-- Write to icu_hourly_feature_matrix
+- Coordinate ingestion of new raw events
+- Invoke Upsert Engine to insert/update patient and event data
+- Invoke DB Engine to aggregate events and engineer features
+- Monitor pipeline health and data quality
+- Manage processing cadence (hourly updates)
+
+**Architecture:**
+```
+Raw MIMIC Events
+    ↓
+Ingestion Controller
+    ├→ Upsert Engine → icu_stay_summary + icu_feature_events
+    └→ DB Engine → icu_hourly_feature_matrix
+```
 
 ### 5.2 Feature Engineering Pipeline
 
@@ -429,77 +492,261 @@ The Ingestion Controller transforms raw events into ML-ready hourly features.
 - **Lookback:** Configurable windows (1h, 3h, 6h, 12h, 24h)
 - **Output:** One row per patient per hour in icu_hourly_feature_matrix
 
+### 5.5 Upsert Engine Specification
+
+**Purpose:** Insert and update patient demographics and raw event data.
+
+**Operations:**
+1. **Patient Upsert:**
+   - Check if `stay_id` exists in `icu_stay_summary`
+   - If new: INSERT patient record with demographics
+   - If existing: UPDATE fields (e.g., discharge time, outcome labels)
+   
+2. **Event Insert:**
+   - Validate event against `feature_catalog`
+   - Insert into `icu_feature_events` with timestamp
+   - Pre-compute `windowed_hour` for aggregation efficiency
+
+**Data Quality:**
+- Validate required fields before insertion
+- Flag suspicious values with `confidence_flag`
+- Handle duplicates (same stay_id, feature_id, event_time)
+
+**Output:** Populated `icu_stay_summary` and `icu_feature_events` tables
+
+### 5.6 DB Engine Specification
+
+**Purpose:** Feature engineering - transform raw events into ML-ready hourly features.
+
+**Processing Steps:**
+
+1. **Hourly Aggregation:**
+   - Query `icu_feature_events` grouped by `windowed_hour`
+   - Extract latest values (hr_last, map_last, etc.)
+   - Compute temporal aggregates (mean, min, max)
+
+2. **Temporal Feature Computation:**
+   - Calculate slopes over lookback windows (3h, 6h)
+   - Compute cumulative sums (urine_6h, fluids_6h)
+   - Generate therapy indicators (on_vasopressor, on_antibiotics)
+
+3. **Baseline Deviation:**
+   - Load patient baselines from `icu_stay_summary`
+   - Compute % deviation: `(current - baseline) / baseline`
+   - Create deviation features (hr_delta_baseline, etc.)
+
+4. **Data Quality Metrics:**
+   - Calculate `data_completeness` score
+   - Set missingness flags (missing_hr_flag, etc.)
+   - Track time since last measurement
+
+**Output:** One row per patient per hour in `icu_hourly_feature_matrix`
+
+**Feature Catalog Integration:**
+- Uses `feature_catalog` to identify feature types
+- Applies correct aggregation based on feature_category (vital vs lab vs medication)
+
 ---
 
-## 6. ML Controller Specification
+## 6. Scoring Controller Specification
 
-### 6.1 Model Integration Pattern
-**Black-box adapter:** Model is treated as replaceable component.
+### 6.1 Overview
+The Scoring Controller orchestrates the ML inference pipeline, coordinating the ML Engine to generate sepsis risk predictions.
+
+**Responsibilities:**
+- Identify new feature rows ready for prediction
+- Invoke ML Engine for batch inference
+- Compute derived metrics (risk deltas, trends)
+- Monitor prediction latency and quality
+- Manage model versions
+
+**Architecture:**
+```
+icu_hourly_feature_matrix
+    ↓
+Scoring Controller
+    ├→ ML Engine → icu_hourly_predictions
+    └→ Compute risk_delta_1h, trends
+```
+
+### 6.2 Workflow
+1. Query `icu_hourly_feature_matrix` for unpredicted rows
+2. Invoke ML Engine with feature batch
+3. Receive predictions from ML Engine
+4. Compute `risk_delta_1h` (change from previous hour)
+5. Write to `icu_hourly_predictions` with metadata
+
+### 6.3 Processing Cadence
+- **Trigger:** Periodic (every 10-60 minutes)
+- **Input:** Unpredicted rows from `icu_hourly_feature_matrix`
+- **Output:** New rows in `icu_hourly_predictions`
+
+### 6.4 ML Engine Specification
+
+**Purpose:** Execute sepsis risk prediction model inference.
+
+**Model Integration Pattern:**
+- **Black-box adapter:** Model is treated as replaceable component
+- Supports multiple model types (logistic regression, XGBoost, neural networks)
+- Model versioning for A/B testing and rollback
 
 **Interface:**
 ```python
-def predict_sepsis_risk(features: dict) -> dict:
-    """
-    Input: features from icu_hourly_feature_matrix (as dict)
-    Output: {
-        'risk_6h': float,
-        'risk_12h': float,
-        'model_version': str
-    }
-    """
+class MLEngine:
+    def predict_sepsis_risk(self, features: pd.DataFrame) -> pd.DataFrame:
+        """
+        Input: features from icu_hourly_feature_matrix
+               columns: hr_last, map_last, lactate_last, etc.
+        
+        Output: DataFrame with predictions
+                columns: risk_6h, risk_12h, model_version
+        """
+        pass
+    
+    def load_model(self, model_version: str) -> None:
+        """Load specific model version from registry"""
+        pass
 ```
 
-### 6.2 Inference Workflow
-1. Query icu_hourly_feature_matrix for unpredicted rows
-2. Load model from registry
-3. Batch inference (process multiple patients simultaneously)
-4. Write results to icu_hourly_predictions
-5. Compute risk_delta_1h (change from previous hour)
+**Inference Process:**
+1. Load trained model from registry (pickle, ONNX, etc.)
+2. Validate input features (check for required columns)
+3. Handle missing data per model strategy
+4. Run batch inference (vectorized for efficiency)
+5. Return predictions with confidence scores
 
-### 6.3 Model Versioning
-- Multiple model versions can coexist
-- Predictions tagged with model_version
-- Enables A/B testing and rollback
+**Model Versioning:**
+- Multiple model versions stored in model registry
+- Predictions tagged with `model_version`
+- Enables A/B testing and performance comparison
+- Rollback capability if new model underperforms
 
-### 6.4 Processing Cadence
-- **Trigger:** Periodic (every 10-60 minutes)
-- **Input:** icu_hourly_feature_matrix
-- **Output:** icu_hourly_predictions
+**Performance:**
+- Batch inference for efficiency (process all patients simultaneously)
+- Target latency: < 1 second for 100 patients
+- GPU support optional for complex models
 
 ---
 
 ## 7. Rendering Controller Specification
 
-### 7.1 Responsibilities
-**API layer for frontend views:**
-- Expose REST API endpoints
-- Query and aggregate data from all tables
-- Generate interpretability explanations
-- Handle real-time data requests with caching
+### 7.1 Overview
+The Rendering Controller orchestrates the frontend API, coordinating three view engines to serve data for the Management, Patient, and Prediction views.
 
-### 7.2 Interpretability Engine
+**Responsibilities:**
+- Expose REST API endpoints for frontend
+- Route requests to appropriate view engine
+- Coordinate data aggregation across tables
+- Generate interpretability explanations
+- Manage caching and real-time updates
+
+**Architecture:**
+```
+Frontend Views
+    ↓
+Rendering Controller (API Layer)
+    ├→ MGT Engine → Management View Data
+    ├→ Patient Engine → Patient View Data
+    └→ Prediction Engine → Prediction View Data
+            ↓
+    All Database Tables
+```
+
+### 7.2 View Engine Specifications
+
+#### 7.2.1 MGT Engine (Management View)
+
+**Purpose:** Format unit-level patient overview with priority ranking.
+
+**Data Sources:**
+- `icu_stay_summary` (demographics)
+- `icu_hourly_predictions` (latest risk scores)
+- `icu_hourly_feature_matrix` (data completeness)
+
+**Processing:**
+1. Query latest predictions for all active patients
+2. Compute priority scores: `risk_6h + 1.5 × max(0, risk_delta_1h)`
+3. Rank patients by priority (descending)
+4. Assign color codes (red/yellow/green) based on thresholds
+5. Calculate trend indicators (↑↓→)
+6. Format unit summary statistics
+
+**Output:** JSON for Management View (see Section 10.1)
+
+#### 7.2.2 Patient Engine (Current State View)
+
+**Purpose:** Format current patient state with 1-hour activity timeline.
+
+**Data Sources:**
+- `icu_stay_summary` (demographics, baselines)
+- `icu_feature_events` (recent events, filtered to last 1 hour)
+- `icu_hourly_predictions` (current risk score)
+- `feature_catalog` (units, descriptions for display)
+
+**Processing:**
+1. Query patient demographics and baselines
+2. Get latest vitals with baseline comparisons
+3. Query all events in past hour, sorted chronologically
+4. Format timeline with human-readable descriptions
+5. Generate current risk explanation
+6. Add units from `feature_catalog`
+
+**Output:** JSON for Patient View (see Section 10.2)
+
+#### 7.2.3 Prediction Engine (Historical Predictions)
+
+**Purpose:** Format complete prediction history and risk trajectory.
+
+**Data Sources:**
+- `icu_hourly_predictions` (all predictions for patient)
+- `icu_stay_summary` (admission time for x-axis)
+- `icu_feature_events` (clinical events for overlay)
+
+**Processing:**
+1. Query all predictions for patient's ICU stay
+2. Calculate hours since admission for x-axis
+3. Identify significant clinical events (antibiotics, procedures)
+4. Format trajectory data for graph rendering
+5. Create prediction table with sortable columns
+6. Flag data quality issues
+
+**Output:** JSON for Prediction View (see Section 10.3)
+
+### 7.3 Interpretability Engine
+
+**Shared across all view engines:**
 
 **Explanation Generation:**
 - Trend-based explanations (e.g., "HR increasing by 15% over 3 hours")
 - Baseline-relative explanations (e.g., "MAP 12% below patient baseline")
 - Human-readable clinical language
-- Deterministic (template-based, no model internals)
+- Deterministic (template-based, no model internals exposed)
 
 **Confounder Detection:**
 - Rule-based confounder identification
 - Examples: Beta blockers masking tachycardia, chronic lab abnormalities
-- Sourced from icu_stay_summary.elixhauser_flags and medication data
+- Sourced from `icu_stay_summary.elixhauser_flags` and medication data
 
-### 7.3 Data Aggregation Logic
-- Join data across tables as needed for each view
-- Use feature_catalog to add units and descriptions
-- Compute derived metrics (priority scores, trend indicators)
-- Cache frequently accessed data
+**Clinical Language Templates:**
+```python
+def generate_explanation(features, baseline):
+    if features['hr_last'] > baseline['hr'] * 1.15:
+        return f"Heart rate elevated {percent_change}% above baseline"
+    # ... more templates
+```
 
-### 7.4 Real-time vs Cached Data
-- **Real-time:** Current risk scores, recent events (Patient View)
-- **Cached:** Historical predictions, demographics (Prediction View)
-- **Hybrid:** Management View (cached with periodic refresh)
+### 7.4 Caching Strategy
+- **Real-time (no cache):** Current risk scores, recent events (Patient Engine)
+- **Short cache (5 min):** Management view data (MGT Engine)
+- **Medium cache (1 hour):** Historical predictions (Prediction Engine)
+- **Long cache (24 hours):** Demographics, feature catalog
+
+### 7.5 API Response Format
+All engines return standardized JSON with:
+- `timestamp`: When data was generated
+- `data`: View-specific payload
+- `metadata`: Data quality, staleness indicators
+- `errors`: Any warnings or issues
 
 ---
 
@@ -735,22 +982,40 @@ Returns system health, controller status, and processing delays.
     "ingestion": {
       "status": "healthy",
       "last_run": "2026-01-27T10:00:00Z",
-      "processing_lag_minutes": 2
+      "processing_lag_minutes": 2,
+      "engines": {
+        "upsert": "healthy",
+        "db": "healthy"
+      }
     },
-    "ml": {
+    "scoring": {
       "status": "healthy",
       "last_run": "2026-01-27T10:05:00Z",
-      "model_version": "v2.1"
+      "model_version": "v2.1",
+      "engines": {
+        "ml": "healthy"
+      }
     },
     "rendering": {
       "status": "healthy",
-      "response_time_ms": 45
+      "response_time_ms": 45,
+      "engines": {
+        "mgt": "healthy",
+        "patient": "healthy",
+        "prediction": "healthy"
+      }
     }
   },
   "database": {
     "status": "healthy",
     "total_stays": 150,
-    "active_stays": 15
+    "active_stays": 15,
+    "tables": {
+      "icu_stay_summary": 150,
+      "icu_feature_events": 2500000,
+      "icu_hourly_feature_matrix": 10800,
+      "icu_hourly_predictions": 10800
+    }
   }
 }
 ```
@@ -825,39 +1090,118 @@ Returns system health, controller status, and processing delays.
 
 ## 14. Build Readiness Checklist
 
-- [x] Architecture locked (controller-based)
+- [x] Architecture locked (engine-based with 3 controllers, 6 engines)
 - [x] Core schemas defined (5 tables with ER diagram)
+- [x] Table naming mapped (diagram names ↔ actual table names)
 - [x] Data contracts specified (API endpoints)
-- [x] Model treated as replaceable (black-box adapter)
+- [x] Model treated as replaceable (black-box ML Engine)
 - [x] Replay-first development (time-stepped simulation)
 - [x] PRD-aligned features (three views, three controllers)
-- [x] Controller specifications complete
+- [x] Controller & engine specifications complete
 - [x] Missing data strategy defined
+- [x] Architecture diagram embedded in TDD
 
 ---
 
 ## 15. Next Steps
 
 ### Phase 1: Data Pipeline (Weeks 1-2)
-1. ETL: MIMIC → icu_stay_summary, feature_catalog, icu_feature_events
-2. Implement Ingestion Controller
-3. Validate icu_hourly_feature_matrix generation
+**Backend: Ingestion Controller + Upsert Engine + DB Engine**
+
+1. **ETL Setup:**
+   - Extract MIMIC data → icu_stay_summary, feature_catalog, icu_feature_events
+   - Validate table schemas match TDD specifications
+   - Populate feature_catalog with metadata
+
+2. **Upsert Engine Implementation:**
+   - Build patient upsert logic (insert/update icu_stay_summary)
+   - Build event insert logic (icu_feature_events)
+   - Add data validation and quality checks
+
+3. **DB Engine Implementation:**
+   - Implement hourly aggregation queries
+   - Build temporal feature computation (slopes, trends, aggregates)
+   - Add baseline deviation calculations
+   - Write to icu_hourly_feature_matrix
+
+4. **Ingestion Controller:**
+   - Orchestrate Upsert and DB engines
+   - Implement hourly scheduling
+   - Add error handling and logging
+
+5. **Validation:**
+   - Test on 2-3 sample patients
+   - Verify feature matrix correctness
+   - Check temporal alignment
 
 ### Phase 2: ML Integration (Weeks 3-4)
-4. Implement ML Controller with stub model
-5. Train baseline sepsis prediction model
-6. Populate icu_hourly_predictions
+**Backend: Scoring Controller + ML Engine**
+
+6. **ML Engine Implementation:**
+   - Build black-box model adapter interface
+   - Implement model loading from registry
+   - Add batch inference capability
+   - Test with stub model (random predictions)
+
+7. **Model Training:**
+   - Train baseline sepsis prediction model (logistic regression or XGBoost)
+   - Validate on held-out patients
+   - Save model to registry with version tag
+
+8. **Scoring Controller:**
+   - Orchestrate ML Engine
+   - Implement prediction scheduling
+   - Compute risk_delta_1h
+   - Write to icu_hourly_predictions
+
+9. **Validation:**
+   - Verify predictions generated for all patients
+   - Check model version tracking
+   - Test prediction latency
 
 ### Phase 3: API & Frontend (Weeks 5-6)
-7. Implement Rendering Controller with all endpoints
-8. Build Management View UI
-9. Build Patient View UI
-10. Build Prediction View UI
+**Frontend: Rendering Controller + 3 View Engines**
+
+10. **View Engine Implementation:**
+    - **MGT Engine:** Priority ranking, unit-level overview
+    - **Patient Engine:** 1-hour timeline, current vitals
+    - **Prediction Engine:** Historical trajectory, graph data
+
+11. **Rendering Controller:**
+    - Implement REST API endpoints (Section 10)
+    - Route requests to appropriate engines
+    - Add caching strategy
+    - Implement interpretability engine
+
+12. **Frontend Development:**
+    - Build Management View UI (priority-ranked cards)
+    - Build Patient View UI (vitals + timeline)
+    - Build Prediction View UI (trajectory graph + table)
+
+13. **Integration:**
+    - Connect frontend to Rendering Controller API
+    - Add navigation between views
+    - Implement auto-refresh
 
 ### Phase 4: Integration & Demo (Week 7)
-11. End-to-end replay mode testing
-12. Curate demo ICU stays
-13. Performance optimization
+**End-to-End Testing & Demo Preparation**
+
+14. **Replay Mode Setup:**
+    - Implement time-stepped simulation
+    - Curate 2-3 demo ICU stays (varied trajectories)
+    - Test full pipeline: Ingestion → Scoring → Rendering → Frontend
+
+15. **Performance Optimization:**
+    - Profile database queries
+    - Optimize engine processing times
+    - Add caching where appropriate
+    - Target: < 2 sec API response times
+
+16. **Documentation & Demo:**
+    - Create demo script
+    - Document setup instructions
+    - Prepare presentation materials
+    - Test reproducibility from fresh clone
 
 ---
 
